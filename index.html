@@ -3,33 +3,86 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fff2f8">
   <title>しゅしゅの歌える楽曲リスト</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@400;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
 </head>
 <body>
-  <div class="container">
-    <h1 class="colorful-title">♥しゅしゅの歌える楽曲リスト♥</h1>
-    <p class="subtitle">歌唱実習リクエストの参考にしてね♪</p>
-    <input type="text" id="searchBox" class="search-box" placeholder="タイトル、アーティスト、作品名で検索...">
-    <div class="filter-dropdowns">
-      <div class="filter-dropdown">
-        <button class="dropdown-button" id="artistBtn">アーティスト <span class="dropdown-arrow">▼</span></button>
-        <div class="dropdown-list" id="artistList"></div>
+  <main class="container">
+    <header class="page-header">
+      <h1 class="title"><span aria-hidden="true">♥</span>しゅしゅの<wbr>歌える楽曲リスト<span aria-hidden="true">♥</span></h1>
+      <p class="subtitle">歌唱実習リクエストの参考にしてね♪</p>
+    </header>
+
+    <search class="search-field">
+      <label for="searchBox" class="visually-hidden">曲を検索</label>
+      <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+      <input type="search" id="searchBox" class="search-box" placeholder="曲名・アーティスト・作品名で検索" autocomplete="off" enterkeyhint="search">
+      <button type="button" id="searchClear" class="search-clear" aria-label="検索語を消す" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7 7 17"/></svg></button>
+    </search>
+
+    <div class="filters">
+      <div class="filter-dropdowns">
+        <div class="filter-dropdown" data-facet="artists">
+          <button type="button" class="dropdown-button" aria-expanded="false" aria-controls="artistPanel">
+            <span class="dropdown-label">アーティスト</span>
+            <span class="dropdown-count" hidden></span>
+            <span class="dropdown-arrow" aria-hidden="true"></span>
+          </button>
+          <div class="dropdown-panel" id="artistPanel" role="group" aria-label="アーティストで絞り込み（複数選択可）" tabindex="-1" hidden>
+            <div class="dropdown-panel-header">
+              <input type="search" class="dropdown-search" placeholder="アーティスト名で探す" aria-label="アーティスト名で探す" autocomplete="off">
+            </div>
+            <div class="dropdown-items"></div>
+            <div class="dropdown-panel-footer">
+              <button type="button" class="dropdown-done"></button>
+            </div>
+          </div>
+        </div>
+        <div class="filter-dropdown" data-facet="works">
+          <button type="button" class="dropdown-button" aria-expanded="false" aria-controls="workPanel">
+            <span class="dropdown-label">作品名</span>
+            <span class="dropdown-count" hidden></span>
+            <span class="dropdown-arrow" aria-hidden="true"></span>
+          </button>
+          <div class="dropdown-panel" id="workPanel" role="group" aria-label="作品名で絞り込み（複数選択可）" tabindex="-1" hidden>
+            <div class="dropdown-panel-header">
+              <input type="search" class="dropdown-search" placeholder="作品名で探す" aria-label="作品名で探す" autocomplete="off">
+            </div>
+            <div class="dropdown-items"></div>
+            <div class="dropdown-panel-footer">
+              <button type="button" class="dropdown-done"></button>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="filter-dropdown">
-        <button class="dropdown-button" id="workBtn">作品名 <span class="dropdown-arrow">▼</span></button>
-        <div class="dropdown-list" id="workList"></div>
+
+      <div class="collapsible">
+        <div class="filter-tags" id="filterTags" role="group" aria-label="ジャンル（複数選択可）"></div>
+        <button type="button" class="text-button expand-toggle" aria-expanded="false" aria-controls="filterTags" hidden>全部見る</button>
+      </div>
+
+      <ul class="chips" id="filterChips" aria-label="適用中の絞り込み" hidden></ul>
+
+      <div class="result-bar" id="resultBar">
+        <p class="result-count" id="resultCount" role="status">読み込み中…</p>
+        <button type="button" id="clearFiltersBtn" class="text-button" hidden>絞り込みクリア</button>
       </div>
     </div>
-    <div class="filter-tags" id="filterTags"></div>
-    <div class="filter-actions">
-      <button id="clearFiltersBtn" class="clear-filters-button">絞り込みクリア</button>
-    </div>
-    <div id="songsList" class="songs-list"></div>
-  </div>
-  <script src="main.js"></script>
+
+    <ul id="songsList" class="songs-list" aria-label="曲一覧">
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+      <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
+    </ul>
+    <div id="emptyState" class="empty-state" hidden></div>
+  </main>
 </body>
 </html>
