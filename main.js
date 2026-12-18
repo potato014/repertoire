@@ -1,553 +1,520 @@
-// デバイス検出: スマホ/タブレットなら body に 'mobile-device' クラスを追加
-function isMobileDevice() {
-  const ua = navigator.userAgent || navigator.vendor || window.opera || '';
-  const hasMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua);
-  const isNarrowScreen = window.matchMedia && window.matchMedia('(max-width: 700px)').matches;
-  return hasMobileUA || isNarrowScreen;
+'use strict';
+
+const SONGS_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRAJDrPTQPutsgc-knfu0R7GhvQfJ09RcDu3qMxVRROQaZeJriynul5peNfpRtS5KLvX87DzsW1Uzzm/pub?output=csv';
+const LIST_SEPARATOR = '、';
+const NEW_PERIOD_MONTHS = 1; // 更新日がこの月数以内なら NEW
+
+// ジャンルボタンは 1 グループを 1 段にして並べる。count は段の中を曲数順、fixed は書いた順。
+// どのグループにもないジャンルは、もう 1 段足して曲数順に並べる。
+// 名前はスプレッドシートの表記と一字一句そろえること（「・」と「•」は別の文字）。
+const GENRE_GROUPS = [
+  { order: 'count', names: ['アニソン', 'J-POP', '邦ロック', 'アイドル', '声優', 'K-POP', 'ボカロ', 'ドラマ', '昭和', '洋楽', 'VTuber・Vsinger', '演歌', 'ゲーム'] },
+  // アイマス系は曲数に関係なく隣り合わせにする
+  { order: 'fixed', names: ['アイマス', 'デレマス', '学マス', 'ラブライブ！', 'ナナシス', 'ハロプロ', 'ウマ娘', 'プリキュア', 'ディズニー', 'サンリオ', 'ジブリ'] },
+];
+
+// 画面の状態はここだけに持つ。DOM は render() がこれを写すだけ。
+const state = {
+  query: '',
+  genres: new Set(),
+  newOnly: false, // NEW だけに絞る。ジャンルの選択とは AND でかかる
+  artists: new Set(),
+  works: new Set(),
+};
+
+let songs = [];
+
+const $ = (selector, root = document) => root.querySelector(selector);
+
+function el(tag, props = {}, children = []) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
 }
 
-if (isMobileDevice()) {
-  document.body.classList.add('mobile-device');
-}
-function getYouTubeId(url) {
-  // v=ID 形式 or youtu.be/ID 形式両対応
-  let match = url.match(/[?&]v=([\w-]+)/);
-  if (match) return match[1];
-  match = url.match(/youtu\.be\/([\w-]+)/);
-  if (match) return match[1];
-  return '';
-}
-function getYouTubeThumbnail(url) {
-  const id = getYouTubeId(url);
-  return id ? `https://img.youtube.com/vi/${id}/mqdefault.jpg` : '';
+// ---------- データ ----------
+
+// 全角半角・大文字小文字・カタカナひらがなの違いを無視して比べるための正規化
+function normalize(text) {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+    .trim();
 }
 
+function splitList(value) {
+  return value.split(LIST_SEPARATOR).map(v => v.trim()).filter(Boolean);
+}
+
+// RFC 4180 形式。引用符内のカンマ・改行・"" エスケープに対応する
 function parseCSV(text) {
-  // Simple RFC4180-like CSV parser supporting quoted fields with commas/newlines
   const rows = [];
-  let cur = '';
   let row = [];
+  let field = '';
   let inQuotes = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '"') {
-      if (inQuotes && text[i + 1] === '"') {
-        cur += '"';
-        i++; // skip escaped quote
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (ch === ',' && !inQuotes) {
-      row.push(cur);
-      cur = '';
-    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
-      // handle CRLF
-      if (ch === '\r' && text[i + 1] === '\n') continue;
-      row.push(cur);
-      rows.push(row);
-      row = [];
-      cur = '';
-    } else {
-      cur += ch;
-    }
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') { field += '"'; i++; }
+      else if (ch === '"') inQuotes = false;
+      else field += ch;
+    } else if (ch === '"') inQuotes = true;
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); rows.push(row);
+      row = []; field = '';
+    } else field += ch;
   }
-  // push last field/row
-  if (cur !== '' || row.length) {
-    row.push(cur);
-    rows.push(row);
-  }
+  if (field || row.length) { row.push(field); rows.push(row); }
 
-  if (rows.length === 0) return [];
-  const headers = rows.shift().map(h => h.replace(/\r/g, '').trim());
-  return rows.map(cols => {
-    const obj = {};
-    headers.forEach((h, i) => {
-      let v = cols[i] !== undefined ? cols[i] : '';
-      v = v.replace(/\r/g, '');
-      obj[h] = v;
-    });
-    return obj;
-  });
+  const [headers = [], ...body] = rows;
+  const keys = headers.map(h => h.trim());
+  return body.map(cols => Object.fromEntries(keys.map((k, i) => [k, (cols[i] ?? '').trim()])));
 }
 
-// 変更前CSV（タイトル,アーティスト,カテゴリ,YouTube）にも対応できるように、
-// カラム名がなければ従来のカラム名で処理するようにする
-function getSongField(song, key) {
-  // 新CSV
-  if (key === 'リンク' && song['リンク']) return song['リンク'];
-  if (key === '作品名' && song['作品名']) return song['作品名'];
-  if (key === 'ジャンル' && song['ジャンル']) return song['ジャンル'];
-  // 旧CSV
-  if (key === 'リンク' && song['YouTube']) return song['YouTube'];
-  if (key === '作品名' && song['カテゴリ']) return song['カテゴリ'];
-  if (key === 'ジャンル' && song['カテゴリ']) return song['カテゴリ'];
-  return song[key] || '';
+// 「2026/12/19」「2026-12-19」などを日付にする。読めなければ null
+function parseDate(text) {
+  const match = text.match(/^(\d{4})[/\-.](\d{1,2})[/\-.](\d{1,2})/);
+  return match ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])) : null;
 }
 
-function getUniqueValues(songs, key) {
-  return [...new Set(songs.map(song => song[key]).filter(Boolean))];
+const newSince = new Date();
+newSince.setHours(0, 0, 0, 0);
+newSince.setMonth(newSince.getMonth() - NEW_PERIOD_MONTHS);
+
+function toSong(row) {
+  const title = row['タイトル'] ?? '';
+  const artist = row['アーティスト'] ?? '';
+  const work = row['作品名'] ?? '';
+  const genre = row['ジャンル'] ?? '';
+  const updated = parseDate(row['更新日'] ?? '');
+  return {
+    title,
+    artist,
+    work,
+    genre,
+    artists: splitList(artist),
+    works: splitList(work),
+    genres: splitList(genre),
+    updated,
+    isNew: updated !== null && updated >= newSince,
+    // 「ボカロ」のようにジャンル名で探す人もいるので、ジャンルも検索対象に入れる
+    haystack: normalize(`${title}\n${artist}\n${work}\n${genre}`),
+    element: null,
+  };
 }
 
-function getUniqueValuesMulti(songs, key) {
-  const set = new Set();
-  songs.forEach(song => {
-    if (song[key]) {
-      song[key].split('、').forEach(val => {
-        const trimmed = val.trim();
-        if (trimmed) set.add(trimmed);
-      });
-    }
-  });
-  return [...set];
-}
-
-function getGenreCounts(songs) {
-  const counts = {};
-  songs.forEach(song => {
-    if (song['ジャンル']) {
-      song['ジャンル'].split('、').forEach(val => {
-        const genre = val.trim();
-        if (!genre) return;
-        counts[genre] = (counts[genre] || 0) + 1;
-      });
-    }
-  });
+function countBy(values) {
+  const counts = new Map();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
   return counts;
 }
 
-function sortGenreValues(genreValues, counts) {
-  const groupA = ['アニソン', 'アイドル', 'J-POP', 'ドラマ', '邦ロック', 'ボカロ', '声優', '演歌', '昭和歌謡', '洋楽', 'K-POP'];
-  const groupB = ['アイマス', 'デレマス', '学マス'];
-  const groupC = ['ハロプロ', 'VTuber • Vsinger', 'プリキュア', 'ラブライブ！', 'ナナシス', 'ディズニー', 'サンリオ'];
-  const groupsSet = new Set([...groupA, ...groupB, ...groupC]);
-
-  const availableSet = new Set(genreValues);
-  const groupAList = groupA.filter(g => availableSet.has(g)).sort((a, b) => (counts[b] || 0) - (counts[a] || 0));
-  const groupBList = groupB.filter(g => availableSet.has(g));
-  const groupCList = groupC.filter(g => availableSet.has(g)).sort((a, b) => (counts[b] || 0) - (counts[a] || 0));
-  const remaining = genreValues
-    .filter(g => !groupsSet.has(g))
-    .sort((a, b) => (counts[b] || 0) - (counts[a] || 0));
-
-  return [...groupAList, ...groupBList, ...groupCList, ...remaining];
+function groupGenres(counts) {
+  const byCount = (a, b) => counts.get(b) - counts.get(a);
+  const listed = new Set(GENRE_GROUPS.flatMap(g => g.names));
+  const others = { order: 'count', names: [...counts.keys()].filter(name => !listed.has(name)) };
+  return [...GENRE_GROUPS, others]
+    .map(group => {
+      const present = group.names.filter(name => counts.has(name));
+      return group.order === 'count' ? present.sort(byCount) : present;
+    })
+    .filter(names => names.length);
 }
 
-function renderDropdownUI(songs) {
-  const artistList = document.querySelector('#artistList');
-  const workList = document.querySelector('#workList');
-  artistList.innerHTML = '';
-  workList.innerHTML = '';
-  
-  let artists = getUniqueValuesMulti(songs, 'アーティスト');
-  let works = getUniqueValuesMulti(songs, '作品名');
-  
-  // 日本語五十音順でソート
-  const collator = new Intl.Collator('ja');
-  artists.sort((a, b) => collator.compare(a, b));
-  works.sort((a, b) => collator.compare(a, b));
-  
-  // アーティストドロップダウン検索ボックス
-  const artistSearchBox = document.createElement('input');
-  artistSearchBox.type = 'text';
-  artistSearchBox.className = 'dropdown-search';
-  artistSearchBox.placeholder = '検索...';
-  artistList.appendChild(artistSearchBox);
-  
-  // アーティストアイテムコンテナ
-  const artistItemsContainer = document.createElement('div');
-  artistItemsContainer.className = 'dropdown-items-container';
-  artistList.appendChild(artistItemsContainer);
-  
-  artists.forEach(artist => {
-    const label = document.createElement('label');
-    label.className = 'dropdown-item';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = artist;
-    input.name = 'artist-filter';
-    input.addEventListener('change', () => {
-      renderCards(songs, getSelectedGenre(), getSearchQuery(), getSelectedArtists(), getSelectedWorks());
-    });
-    label.appendChild(input);
-    label.appendChild(document.createTextNode(artist));
-    artistItemsContainer.appendChild(label);
-  });
-  
-  artistSearchBox.addEventListener('input', (e) => {
-    const query = e.target.value.toLowerCase();
-    document.querySelectorAll('#artistList .dropdown-item').forEach(item => {
-      const text = item.textContent.toLowerCase();
-      item.style.display = text.includes(query) ? 'flex' : 'none';
-    });
-  });
-  
-  // 作品名ドロップダウン検索ボックス
-  const workSearchBox = document.createElement('input');
-  workSearchBox.type = 'text';
-  workSearchBox.className = 'dropdown-search';
-  workSearchBox.placeholder = '検索...';
-  workList.appendChild(workSearchBox);
-  
-  // 作品名アイテムコンテナ
-  const workItemsContainer = document.createElement('div');
-  workItemsContainer.className = 'dropdown-items-container';
-  workList.appendChild(workItemsContainer);
-  
-  works.forEach(work => {
-    const label = document.createElement('label');
-    label.className = 'dropdown-item';
-    const input = document.createElement('input');
-    input.type = 'checkbox';
-    input.value = work;
-    input.name = 'work-filter';
-    input.addEventListener('change', () => {
-      renderCards(songs, getSelectedGenre(), getSearchQuery(), getSelectedArtists(), getSelectedWorks());
-    });
-    label.appendChild(input);
-    label.appendChild(document.createTextNode(work));
-    workItemsContainer.appendChild(label);
-  });
-  
-  workSearchBox.addEventListener('input', (e) => {
-    const query = e.target.value.toLowerCase();
-    document.querySelectorAll('#workList .dropdown-item').forEach(item => {
-      const text = item.textContent.toLowerCase();
-      item.style.display = text.includes(query) ? 'flex' : 'none';
-    });
-  });
-  
-  const artistBtn = document.querySelector('#artistBtn');
-  const workBtn = document.querySelector('#workBtn');
+// ignore に渡した条件だけを外して判定する。ドロップダウンの件数を「他の条件と組み合わせた結果」で出すのに使う
+function matches(song, ...ignore) {
+  return (!state.query || song.haystack.includes(state.query))
+    && (ignore.includes('new') || !state.newOnly || song.isNew)
+    && (ignore.includes('genres') || state.genres.size === 0 || song.genres.some(g => state.genres.has(g)))
+    && (ignore.includes('artists') || state.artists.size === 0 || song.artists.some(a => state.artists.has(a)))
+    && (ignore.includes('works') || state.works.size === 0 || song.works.some(w => state.works.has(w)));
+}
 
-  const isMobileView = () => window.innerWidth <= 700;
+function hasActiveFilter() {
+  return Boolean(state.query || state.newOnly || state.genres.size || state.artists.size || state.works.size);
+}
 
-  const closeDropdownsLocal = () => {
-    artistList.classList.remove('open', 'fullscreen');
-    workList.classList.remove('open', 'fullscreen');
-    // 閉じるボタンを削除
-    const closeBtns = document.querySelectorAll('.dropdown-close-btn');
-    closeBtns.forEach(btn => btn.remove());
-    // 背景を隠す
-    dropdownBackdrop.style.display = 'none';
+function clearAll() {
+  state.query = '';
+  state.genres.clear();
+  state.newOnly = false;
+  state.artists.clear();
+  state.works.clear();
+  $('#searchBox').value = '';
+  for (const facet of facets) facet.reset();
+  render();
+  $('#searchBox').focus();
+}
+
+// ---------- 描画 ----------
+
+function createSongCard(song) {
+  const meta = [song.work, song.genre].filter(Boolean)
+    .map(text => el('span', { textContent: text }));
+  return el('li', { className: song.isNew ? 'song-card is-new' : 'song-card' }, [
+    el('p', { className: 'song-title', textContent: song.title }),
+    ...(song.isNew ? [el('span', { className: 'new-badge', textContent: 'NEW' })] : []),
+    ...(song.artist ? [el('p', { className: 'song-artist', textContent: song.artist })] : []),
+    ...(meta.length ? [el('p', { className: 'song-meta' }, meta)] : []),
+  ]);
+}
+
+// カードは最初に一度だけ作り、絞り込みでは hidden を切り替えるだけにする
+function renderSongs() {
+  const fragment = document.createDocumentFragment();
+  for (const song of songs) {
+    song.element = createSongCard(song);
+    fragment.append(song.element);
+  }
+  $('#songsList').replaceChildren(fragment);
+}
+
+// 適用中の条件をチップで常に見せる。各チップは押すとその条件だけを外す
+function renderChips() {
+  const chips = [
+    ...(state.newOnly ? [{ label: 'NEW', kind: '', remove: () => { state.newOnly = false; } }] : []),
+    ...[...state.genres].map(v => ({ label: v, kind: 'ジャンル', remove: () => state.genres.delete(v) })),
+    ...[...state.artists].map(v => ({ label: v, kind: 'アーティスト', remove: () => state.artists.delete(v) })),
+    ...[...state.works].map(v => ({ label: v, kind: '作品名', remove: () => state.works.delete(v) })),
+  ];
+  const list = $('#filterChips');
+  list.replaceChildren(...chips.map((chip, index) => {
+    const button = el('button', {
+      type: 'button',
+      className: 'chip',
+      ariaLabel: `${chip.kind}「${chip.label}」の絞り込みを外す`,
+    }, [el('span', { className: 'chip-label', textContent: chip.label }), el('span', { className: 'chip-x', ariaHidden: 'true' })]);
+    button.addEventListener('click', () => {
+      chip.remove();
+      render();
+      // 押したチップが消えてもフォーカスを見失わないよう、同じ位置の次のチップか検索欄へ移す
+      const remaining = list.querySelectorAll('.chip');
+      const next = remaining[index] ?? remaining[remaining.length - 1];
+      (next ?? $('#searchBox')).focus();
+    });
+    return el('li', {}, [button]);
+  }));
+  list.hidden = chips.length === 0;
+  $('#clearFiltersBtn').hidden = !hasActiveFilter();
+}
+
+// 横スクロールの行がはみ出しているときだけ「全部見る」を出す。広げた後は「閉じる」のために残す
+function syncExpandToggles() {
+  for (const box of document.querySelectorAll('.collapsible')) {
+    const toggle = $('.expand-toggle', box);
+    const expanded = box.classList.contains('is-expanded');
+    const overflowing = [...box.querySelectorAll('.scroll-row')].some(row => row.scrollWidth > row.clientWidth);
+    toggle.hidden = !expanded && !overflowing;
+  }
+}
+
+function render() {
+  let visible = 0;
+  for (const song of songs) {
+    const show = matches(song);
+    song.element.hidden = !show;
+    if (show) visible++;
+  }
+
+  $('#resultCount').textContent = hasActiveFilter()
+    ? `${songs.length}曲中 ${visible}曲`
+    : `全${songs.length}曲`;
+  $('#searchClear').hidden = !$('#searchBox').value;
+
+  $('#songsList').hidden = visible === 0;
+  const empty = $('#emptyState');
+  empty.hidden = visible > 0;
+  if (visible === 0) {
+    const reset = el('button', { type: 'button', className: 'pill', textContent: '絞り込みをすべて解除' });
+    reset.addEventListener('click', clearAll);
+    empty.replaceChildren(el('p', { textContent: '該当する曲がありません。' }), reset);
+  }
+
+  // ドロップダウンと同じ規則: 件数は他の条件と組み合わせた数。0 曲になるジャンルは隠し、「すべて」と選択中のものは残す
+  const genrePool = songs.filter(song => matches(song, 'genres'));
+  const genreCounts = countBy(genrePool.flatMap(song => song.genres));
+  const newCount = songs.filter(song => song.isNew && matches(song, 'new')).length;
+  // 「すべて」はジャンルと NEW の両方を外すので、両方を無視した件数を出す
+  const allCount = songs.filter(song => matches(song, 'genres', 'new')).length;
+  for (const button of $('#filterTags').querySelectorAll('.tag-button')) {
+    const genre = button.dataset.genre;
+    const isNewButton = button.dataset.filter === 'new';
+    const count = isNewButton ? newCount : genre ? genreCounts.get(genre) ?? 0 : allCount;
+    const selected = isNewButton ? state.newOnly
+      : genre ? state.genres.has(genre)
+      : state.genres.size === 0 && !state.newOnly;
+    button.ariaPressed = String(selected);
+    button.hidden = !selected && count === 0;
+    $('.tag-count', button).textContent = count;
+  }
+  for (const row of $('#filterTags').children) {
+    row.hidden = !row.querySelector('.tag-button:not([hidden])');
+  }
+  for (const facet of facets) facet.sync(visible);
+  renderChips();
+  syncExpandToggles();
+}
+
+// 下までスクロールした状態で条件を変えたら、結果の先頭（件数）まで戻して変化が見えるようにする
+function revealResults() {
+  const bar = $('#resultBar');
+  if (bar.getBoundingClientRect().top < 0) bar.scrollIntoView({ block: 'start' });
+}
+
+function createTagButton(label) {
+  return el('button', { type: 'button', className: 'tag-button pill' }, [
+    el('span', { textContent: label }),
+    el('span', { className: 'tag-count' }),
+  ]);
+}
+
+function createGenreButton(genre) {
+  const button = createTagButton(genre || 'すべて');
+  button.dataset.genre = genre;
+  return button;
+}
+
+function renderGenreTags() {
+  const newButton = createTagButton('NEW');
+  newButton.dataset.filter = 'new';
+  // 1 段目の先頭に「すべて」と NEW を置く
+  const rows = groupGenres(countBy(songs.flatMap(s => s.genres))).map(names => names.map(createGenreButton));
+  const lead = [createGenreButton(''), newButton];
+  if (rows.length) rows[0].unshift(...lead);
+  else rows.push(lead);
+  $('#filterTags').replaceChildren(...rows.map(buttons =>
+    el('div', { className: 'genre-row scroll-row' }, buttons)));
+}
+
+// ---------- ドロップダウン（アーティスト / 作品名） ----------
+
+const facets = [];
+const finePointer = matchMedia('(pointer: fine)');
+// style.css の @media (max-width: 700px) と同じ値。この幅ではパネルが全画面シートになる
+const sheetLayout = matchMedia('(max-width: 700px)');
+let openFacet = null;
+
+function createFacet(root) {
+  const key = root.dataset.facet; // 'artists' | 'works'
+  const selected = state[key];
+  const label = $('.dropdown-label', root).textContent;
+  const button = $('.dropdown-button', root);
+  const count = $('.dropdown-count', root);
+  const panel = $('.dropdown-panel', root);
+  const search = $('.dropdown-search', panel);
+  const list = $('.dropdown-items', panel);
+  const done = $('.dropdown-done', panel);
+  const noMatch = el('p', { className: 'dropdown-empty', textContent: '見つかりません', hidden: true });
+  let items = [];
+
+  function hide({ restoreFocus }) {
+    panel.hidden = true;
+    button.ariaExpanded = 'false';
+    if (openFacet === facet) openFacet = null;
+    if (restoreFocus) button.focus();
+  }
+
+  const facet = {
+    root,
+    hide,
+    populate() {
+      const collator = new Intl.Collator('ja');
+      items = [...new Set(songs.flatMap(s => s[key]))].sort(collator.compare).map(value => {
+        const input = el('input', { type: 'checkbox', value });
+        const countLabel = el('span', { className: 'dropdown-item-count' });
+        const node = el('label', { className: 'dropdown-item' }, [
+          input,
+          el('span', { className: 'dropdown-item-label', textContent: value }),
+          countLabel,
+        ]);
+        return { value, node, input, countLabel, needle: normalize(value), reachable: 0 };
+      });
+      list.replaceChildren(...items.map(i => i.node), noMatch);
+    },
+    // 今の条件で 0 曲になる項目は隠す。ただし選択中の項目は外せるよう残す
+    filterItems() {
+      const query = normalize(search.value);
+      const hits = items.filter(item => item.needle.includes(query));
+      let shown = 0;
+      for (const item of items) {
+        const show = hits.includes(item) && (item.reachable > 0 || selected.has(item.value));
+        item.node.hidden = !show;
+        if (show) shown++;
+      }
+      noMatch.hidden = shown > 0;
+      // 名前はあるのに隠れている場合は「見つかりません」と言わず、絞り込みのせいだと伝える
+      noMatch.textContent = hits.length === 0
+        ? '見つかりません'
+        : hits.length === 1
+          ? `「${hits[0].value}」は今の絞り込みでは0曲です`
+          : `一致する${hits.length}件は、今の絞り込みではどれも0曲です`;
+    },
+    sync(visible) {
+      // 他の条件と組み合わせた件数。このリスト自身の選択は無視するので、チェックしても他の項目は消えない
+      const reachable = countBy(songs.filter(song => matches(song, key)).flatMap(song => song[key]));
+      for (const item of items) {
+        item.reachable = reachable.get(item.value) ?? 0;
+        item.input.checked = selected.has(item.value);
+        item.countLabel.textContent = `${item.reachable}曲`;
+        item.node.classList.toggle('is-empty', item.reachable === 0);
+      }
+      facet.filterItems();
+      count.hidden = selected.size === 0;
+      count.textContent = selected.size;
+      if (selected.size) button.setAttribute('aria-label', `${label}（${selected.size}件選択中）`);
+      else button.removeAttribute('aria-label');
+      // パネルが結果一覧を覆っている間も、選んだ結果の件数をここで見せる
+      done.textContent = `${visible}曲を表示`;
+    },
+    open() {
+      if (openFacet && openFacet !== facet) openFacet.close({ restoreFocus: false });
+      openFacet = facet;
+      panel.hidden = false;
+      button.ariaExpanded = 'true';
+      // 全画面シートは端末の「戻る」で閉じられるよう履歴を一段積む（Android の標準動作）
+      if (sheetLayout.matches) history.pushState({ sheet: key }, '');
+      // タッチ端末で検索欄にフォーカスするとキーボードがリストの半分を隠すので、パネル自体に移すだけにする
+      (finePointer.matches ? search : panel).focus();
+    },
+    close({ restoreFocus = true } = {}) {
+      if (panel.hidden) return;
+      // 履歴を積んでいたら戻るボタンと同じ経路（popstate）で閉じ、履歴に余分な段を残さない
+      if (history.state?.sheet === key) history.back();
+      else hide({ restoreFocus });
+    },
+    reset() {
+      search.value = '';
+      facet.filterItems();
+    },
   };
 
-  artistBtn.addEventListener('click', (event) => {
-    artistList.classList.toggle('open');
-    workList.classList.remove('open', 'fullscreen');
-    if (isMobileView()) {
-      artistList.classList.toggle('fullscreen', artistList.classList.contains('open'));
-      if (artistList.classList.contains('fullscreen')) {
-        dropdownBackdrop.style.display = 'block';
-        // 閉じるボタンを追加
-        let closeBtn = artistList.querySelector('.dropdown-close-btn');
-        if (!closeBtn) {
-          closeBtn = document.createElement('button');
-          closeBtn.className = 'dropdown-close-btn';
-          closeBtn.textContent = '✕ 閉じる';
-          closeBtn.addEventListener('click', closeDropdownsLocal);
-          artistList.insertBefore(closeBtn, artistList.firstChild);
-        }
-      } else {
-        dropdownBackdrop.style.display = 'none';
-        const closeBtn = artistList.querySelector('.dropdown-close-btn');
-        if (closeBtn) closeBtn.remove();
-      }
-    } else {
-      artistList.classList.remove('fullscreen');
-      dropdownBackdrop.style.display = 'none';
-      const closeBtn = artistList.querySelector('.dropdown-close-btn');
-      if (closeBtn) closeBtn.remove();
-    }
-    event.stopPropagation();
+  button.addEventListener('click', () => (panel.hidden ? facet.open() : facet.close()));
+  done.addEventListener('click', () => { facet.close(); revealResults(); });
+  search.addEventListener('input', () => facet.filterItems());
+  // Tab でパネルの外へ出たら閉じる
+  root.addEventListener('focusout', event => {
+    if (event.relatedTarget && !root.contains(event.relatedTarget)) facet.close({ restoreFocus: false });
   });
-  
-  workBtn.addEventListener('click', (event) => {
-    workList.classList.toggle('open');
-    artistList.classList.remove('open', 'fullscreen');
-    if (isMobileView()) {
-      workList.classList.toggle('fullscreen', workList.classList.contains('open'));
-      if (workList.classList.contains('fullscreen')) {
-        dropdownBackdrop.style.display = 'block';
-        // 閉じるボタンを追加
-        let closeBtn = workList.querySelector('.dropdown-close-btn');
-        if (!closeBtn) {
-          closeBtn = document.createElement('button');
-          closeBtn.className = 'dropdown-close-btn';
-          closeBtn.textContent = '✕ 閉じる';
-          closeBtn.addEventListener('click', closeDropdownsLocal);
-          workList.insertBefore(closeBtn, workList.firstChild);
-        }
-      } else {
-        dropdownBackdrop.style.display = 'none';
-        const closeBtn = workList.querySelector('.dropdown-close-btn');
-        if (closeBtn) closeBtn.remove();
-      }
-    } else {
-      workList.classList.remove('fullscreen');
-      dropdownBackdrop.style.display = 'none';
-      const closeBtn = workList.querySelector('.dropdown-close-btn');
-      if (closeBtn) closeBtn.remove();
-    }
-    event.stopPropagation();
+  list.addEventListener('change', event => {
+    const { value, checked } = event.target;
+    if (checked) selected.add(value);
+    else selected.delete(value);
+    render();
   });
 
-  document.addEventListener('click', (event) => {
-    const target = event.target;
-    if (!artistList.contains(target) && !artistBtn.contains(target) &&
-        !workList.contains(target) && !workBtn.contains(target)) {
-      closeDropdownsLocal();
-    }
-  });
-
-  window.addEventListener('resize', () => {
-    if (!isMobileView()) {
-      artistList.classList.remove('fullscreen');
-      workList.classList.remove('fullscreen');
-      dropdownBackdrop.style.display = 'none';
-      // 閉じるボタン削除
-      const closeBtns = document.querySelectorAll('.dropdown-close-btn');
-      closeBtns.forEach(btn => btn.remove());
-    }
-  });
+  return facet;
 }
 
-function getSelectedArtists() {
-  return Array.from(document.querySelectorAll('input[name="artist-filter"]:checked')).map(cb => cb.value);
-}
+// ---------- イベント ----------
 
-function getSelectedWorks() {
-  return Array.from(document.querySelectorAll('input[name="work-filter"]:checked')).map(cb => cb.value);
-}
-
-function getSelectedGenre() {
-  const activeBtn = document.querySelector('.tag-button.active');
-  return activeBtn?.dataset.genre || '';
-}
-
-function renderFilterUI(songs) {
-
-  const filterDiv = document.querySelector('#filterTags');
-  filterDiv.innerHTML = '';
-  const genreValues = sortGenreValues(getUniqueValuesMulti(songs, 'ジャンル'), getGenreCounts(songs));
-  
-  const allBtn = document.createElement('button');
-  allBtn.className = 'tag-button active';
-  allBtn.textContent = 'すべて';
-  allBtn.dataset.genre = '';
-  allBtn.addEventListener('click', () => {
-    document.querySelectorAll('.tag-button').forEach(b => b.classList.remove('active'));
-    allBtn.classList.add('active');
-    renderCards(songs, '', getSearchQuery(), getSelectedArtists(), getSelectedWorks());
+function bindEvents() {
+  const searchBox = $('#searchBox');
+  searchBox.addEventListener('input', () => {
+    state.query = normalize(searchBox.value);
+    render();
+    revealResults();
   });
-  filterDiv.appendChild(allBtn);
-  
-  genreValues.forEach(genre => {
-    const btn = document.createElement('button');
-    btn.className = 'tag-button';
-    btn.textContent = genre;
-    btn.dataset.genre = genre;
-    btn.addEventListener('click', () => {
-      const currentlySelectedGenre = getSelectedGenre();
-      const isAlreadyActive = currentlySelectedGenre === genre;
-      document.querySelectorAll('.tag-button').forEach(b => b.classList.remove('active'));
-      if (isAlreadyActive) {
-        allBtn.classList.add('active');
-        renderCards(songs, '', getSearchQuery(), getSelectedArtists(), getSelectedWorks());
-      } else {
-        btn.classList.add('active');
-        renderCards(songs, genre, getSearchQuery(), getSelectedArtists(), getSelectedWorks());
-      }
+
+  $('#searchClear').addEventListener('click', () => {
+    searchBox.value = '';
+    state.query = '';
+    render();
+    searchBox.focus();
+  });
+
+  $('#filterTags').addEventListener('click', event => {
+    const button = event.target.closest('.tag-button');
+    if (!button) return;
+    const genre = button.dataset.genre;
+    // 複数選べる。選択中をもう一度押すと外し、「すべて」はジャンルと NEW を全部外す
+    if (button.dataset.filter === 'new') state.newOnly = !state.newOnly;
+    else if (!genre) { state.genres.clear(); state.newOnly = false; }
+    else if (state.genres.has(genre)) state.genres.delete(genre);
+    else state.genres.add(genre);
+    render();
+  });
+
+  for (const toggle of document.querySelectorAll('.expand-toggle')) {
+    toggle.addEventListener('click', () => {
+      const expanded = toggle.ariaExpanded !== 'true';
+      toggle.ariaExpanded = String(expanded);
+      toggle.textContent = expanded ? '閉じる' : '全部見る';
+      toggle.closest('.collapsible').classList.toggle('is-expanded', expanded);
     });
-    filterDiv.appendChild(btn);
+  }
+  window.addEventListener('resize', syncExpandToggles);
+
+  $('#clearFiltersBtn').addEventListener('click', clearAll);
+
+  window.addEventListener('popstate', () => openFacet?.hide({ restoreFocus: true }));
+
+  document.addEventListener('pointerdown', event => {
+    if (openFacet && !openFacet.root.contains(event.target)) openFacet.close({ restoreFocus: false });
+  });
+
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && openFacet) openFacet.close();
   });
 }
 
-function normalizeSearchText(text) {
-  if (!text) return '';
-  const normalized = text.toString().trim().normalize('NFKC').toLowerCase();
-  return convertKatakanaToHiragana(normalized);
+// ---------- 起動 ----------
+
+async function loadSongs() {
+  // ブラウザや Google 側に残った古い CSV を使わないよう、毎回違う URL で取りに行く
+  const response = await fetch(`${SONGS_CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  // NEW を先頭に新しい順で並べ、それ以外はスプレッドシートの順のまま（sort は安定）
+  return parseCSV(await response.text()).map(toSong).filter(song => song.title)
+    .sort((a, b) => (b.isNew - a.isNew) || (a.isNew && b.isNew ? b.updated - a.updated : 0));
 }
 
-function convertKatakanaToHiragana(text) {
-  return text.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+function showLoadError() {
+  $('#resultCount').textContent = '曲リストを読み込めませんでした';
+  $('#songsList').hidden = true;
+  const retry = el('button', { type: 'button', className: 'pill', textContent: 'もう一度読み込む' });
+  retry.addEventListener('click', start, { once: true });
+  const empty = $('#emptyState');
+  empty.replaceChildren(el('p', { textContent: '通信状況を確認して、もう一度お試しください。' }), retry);
+  empty.hidden = false;
 }
 
-function getSearchQuery() {
-  return normalizeSearchText(document.querySelector('#searchBox').value);
-}
-
-function clearAllFilters(songs) {
-  const searchBox = document.querySelector('#searchBox');
-  searchBox.value = '';
-  document.querySelectorAll('#artistList, #workList').forEach(el => el.classList.remove('open'));
-  document.querySelectorAll('input[name="artist-filter"], input[name="work-filter"]').forEach(cb => cb.checked = false);
-  document.querySelectorAll('#artistList .dropdown-search, #workList .dropdown-search').forEach(input => input.value = '');
-  document.querySelectorAll('#artistList .dropdown-item, #workList .dropdown-item').forEach(item => item.style.display = 'flex');
-  document.querySelectorAll('.tag-button').forEach(btn => btn.classList.remove('active'));
-  const allBtn = document.querySelector('.tag-button[data-genre=""]');
-  if (allBtn) allBtn.classList.add('active');
-  renderCards(songs);
-}
-
-function filterBySearch(songs, query, selectedGenre, selectedArtists = [], selectedWorks = []) {
-  const normalizedQuery = normalizeSearchText(query);
-  return songs.filter(song => {
-    const title = normalizeSearchText(song['タイトル'] || '');
-    const artist = normalizeSearchText(song['アーティスト'] || '');
-    const work = normalizeSearchText(song['作品名'] || '');
-
-    const matchesQuery = !normalizedQuery ||
-      title.includes(normalizedQuery) ||
-      artist.includes(normalizedQuery) ||
-      work.includes(normalizedQuery);
-
-    const matchesGenre = !selectedGenre ||
-      (song['ジャンル'] && song['ジャンル'].split('、').some(g => g.trim() === selectedGenre));
-    const matchesArtist = selectedArtists.length === 0 ||
-      (song['アーティスト'] && song['アーティスト'].split('、').some(a => selectedArtists.includes(a.trim())));
-    const matchesWork = selectedWorks.length === 0 ||
-      (song['作品名'] && song['作品名'].split('、').some(w => selectedWorks.includes(w.trim())));
-    return matchesQuery && matchesGenre && matchesArtist && matchesWork;
-  });
-}
-
-function renderCards(songs, selectedGenre = '', searchQuery = '', selectedArtists = [], selectedWorks = []) {
-  const filteredSongs = filterBySearch(songs, searchQuery, selectedGenre, selectedArtists, selectedWorks);
-  const list = document.querySelector('#songsList');
-  list.innerHTML = '';
-  // メッセージ用要素があれば削除
-  const oldMsg = document.getElementById('no-result-message-outer');
-  if (oldMsg) oldMsg.remove();
-  if (filteredSongs.length === 0) {
-    const container = document.querySelector('.container');
-    const msgDiv = document.createElement('div');
-    msgDiv.id = 'no-result-message-outer';
-    msgDiv.className = 'no-result-message-outer';
-    msgDiv.innerHTML = '<div class="no-result-message-inner">該当する曲がありません。<br>フィルター条件を変更してください。</div>';
-    container.appendChild(msgDiv);
+async function start() {
+  $('#emptyState').hidden = true;
+  $('#resultCount').textContent = '読み込み中…';
+  try {
+    songs = await loadSongs();
+  } catch (error) {
+    console.error(error);
+    showLoadError();
     return;
   }
-
-  filteredSongs.forEach(song => {
-    const work = song['作品名'] || '';
-    const genre = song['ジャンル'] || '';
-    const artist = song['アーティスト'] || '';
-    const card = document.createElement('div');
-    card.className = 'song-card';
-    const titleHtml = `<div class="song-title">${escapeHtml(song['タイトル'] || '')}</div>`;
-    const artistHtml = artist ? `<div class="song-artist">${escapeHtml(artist)}</div>` : '';
-    const details = [];
-    if (work) details.push(`<span class="song-category">${escapeHtml(work)}</span>`);
-    if (genre) details.push(`<span class="song-category">${escapeHtml(genre)}</span>`);
-    const detailsHtml = details.length ? `<div class="song-details">${details.join('')}</div>` : '';
-    card.innerHTML = `
-      <div class="song-icon">♪</div>
-      <div class="song-content">
-        ${titleHtml}
-        ${artistHtml}
-        ${detailsHtml}
-      </div>
-    `;
-    list.appendChild(card);
-  });
+  renderSongs();
+  renderGenreTags();
+  for (const facet of facets) facet.populate();
+  render();
 }
 
-function filterSongs(songs) {
-  const checkedArtists = getCheckedValues('artist');
-  const checkedWorks = getCheckedValues('work');
-  const checkedGenres = getCheckedValues('genre');
-  return songs.filter(song => {
-    // アーティスト
-    const songArtists = song['アーティスト'] ? song['アーティスト'].split('、').map(s => s.trim()) : [];
-    const songWorks = song['作品名'] ? song['作品名'].split('、').map(s => s.trim()) : [];
-    const songGenres = song['ジャンル'] ? song['ジャンル'].split('、').map(s => s.trim()) : [];
-    const artistMatch = checkedArtists.length === 0 || songArtists.some(a => checkedArtists.includes(a));
-    const workMatch = checkedWorks.length === 0 || songWorks.some(w => checkedWorks.includes(w));
-    const genreMatch = checkedGenres.length === 0 || songGenres.some(g => checkedGenres.includes(g));
-    return artistMatch && workMatch && genreMatch;
-  });
-}
-
-// Note: truncation is handled by CSS line-clamp; no JS truncation here.
-
-// HTML を安全に挿入するためのエスケープ
-function escapeHtml(str) {
-  return String(str).replace(/[&<>"'`=\/]/g, function(s) {
-    return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;','`':'&#96;','=':'&#61;','/':'&#47;'})[s];
-  });
-}
-
-const SONGS_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRAJDrPTQPutsgc-knfu0R7GhvQfJ09RcDu3qMxVRROQaZeJriynul5peNfpRtS5KLvX87DzsW1Uzzm/pub?output=csv';
-
-fetch(SONGS_CSV_URL)
-  .then(res => res.text())
-  .then(text => {
-    const songs = parseCSV(text);
-    renderDropdownUI(songs);
-    renderFilterUI(songs);
-    renderCards(songs);
-    document.querySelector('#searchBox').addEventListener('input', (e) => {
-      renderCards(songs, getSelectedGenre(), e.target.value.toLowerCase(), getSelectedArtists(), getSelectedWorks());
+// 背景タイル: 1 段おきに上下反転させて継ぎ目を隠す。合成は一度だけ行い、以降は CSS の repeat に任せる
+function composeBackground() {
+  const img = new Image();
+  img.src = 'img/nekocup.png';
+  img.decode().then(() => {
+    const canvas = el('canvas', { width: img.naturalWidth, height: img.naturalHeight * 2 });
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    ctx.translate(0, canvas.height);
+    ctx.scale(1, -1);
+    ctx.drawImage(img, 0, 0);
+    canvas.toBlob(blob => {
+      if (blob) document.documentElement.style.setProperty('--bg-tile', `url(${URL.createObjectURL(blob)})`);
     });
-    document.querySelector('#clearFiltersBtn').addEventListener('click', () => {
-      clearAllFilters(songs);
-    });
-  });
-
-// 背景画像のタイルをcanvasで描画し、境目を隠すために偶数枚目を反転
-const canvas = document.createElement('canvas');
-canvas.style.position = 'fixed';
-canvas.style.top = '0';
-canvas.style.left = '0';
-canvas.style.width = '100%';
-canvas.style.height = '100%';
-canvas.style.zIndex = '-1';
-document.body.insertBefore(canvas, document.body.firstChild);
-
-const ctx = canvas.getContext('2d');
-const img = new Image();
-img.src = 'img/nekocup.png';
-
-function drawBackground() {
-  const tileWidth = img.width;
-  const tileHeight = img.height;
-  canvas.width = window.innerWidth;
-  canvas.height = window.innerHeight;
-  for (let j = 0, y = 0; y < canvas.height; y += tileHeight, j++) {
-    for (let x = 0; x < canvas.width; x += tileWidth) {
-      ctx.save();
-      if (j % 2 === 1) {
-        ctx.scale(1, -1);
-        ctx.translate(x, -y - tileHeight);
-      } else {
-        ctx.translate(x, y);
-      }
-      ctx.drawImage(img, 0, 0, tileWidth, tileHeight);
-      ctx.restore();
-    }
-  }
+  }).catch(() => { /* 合成できなければ CSS の素のタイルのまま */ });
 }
 
-img.onload = drawBackground;
-window.addEventListener('resize', drawBackground);
-
-// ドロップダウンの背景オーバーレイ
-const dropdownBackdrop = document.createElement('div');
-dropdownBackdrop.className = 'dropdown-backdrop';
-dropdownBackdrop.addEventListener('click', () => {
-  closeDropdowns();
-});
-document.body.appendChild(dropdownBackdrop);
-
-// closeDropdowns をグローバルに定義
-function closeDropdowns() {
-  const artistList = document.querySelector('#artistList');
-  const workList = document.querySelector('#workList');
-  artistList.classList.remove('open', 'fullscreen');
-  workList.classList.remove('open', 'fullscreen');
-  // 閉じるボタンを削除
-  const closeBtns = document.querySelectorAll('.dropdown-close-btn');
-  closeBtns.forEach(btn => btn.remove());
-  // 背景を隠す
-  dropdownBackdrop.style.display = 'none';
-}
+facets.push(...Array.from(document.querySelectorAll('.filter-dropdown'), createFacet));
+bindEvents();
+composeBackground();
+start();
