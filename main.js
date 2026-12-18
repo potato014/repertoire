@@ -182,7 +182,6 @@ function clearAll() {
   $('#searchBox').value = '';
   for (const facet of facets) facet.reset();
   render();
-  $('#searchBox').focus();
 }
 
 // ---------- 描画 ----------
@@ -257,10 +256,11 @@ function renderChips() {
     button.addEventListener('click', () => {
       chip.remove();
       render();
-      // 押したチップが消えてもフォーカスを見失わないよう、同じ位置の次のチップか検索欄へ移す
+      // 押したチップが消えてもフォーカスを見失わないよう、同じ位置の次のチップへ移す。
+      // 最後の 1 つなら移さない（検索欄へ移すとスマホでキーボードが開いてしまう）
       const remaining = list.querySelectorAll('.chip');
       const next = remaining[index] ?? remaining[remaining.length - 1];
-      (next ?? $('#searchBox')).focus();
+      next?.focus();
     });
     return el('li', {}, [button]);
   }));
