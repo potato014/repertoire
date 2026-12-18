@@ -162,14 +162,31 @@ function createSongCard(song) {
   ]);
 }
 
-// カードは最初に一度だけ作り、絞り込みでは hidden を切り替えるだけにする
+// 1500 枚のカードを全部置いて hidden を切り替えると、スマホでは絞り込むたびに固まる。
+// 条件に合う曲だけを PAGE_SIZE 枚ずつ置き、一覧の末尾が近づいたら続きを足す。カードは初めて出すときに作って使い回す
+const PAGE_SIZE = 60;
+let matched = [];
+let shownCount = 0;
+
+const moreObserver = new IntersectionObserver(entries => {
+  if (entries.some(entry => entry.isIntersecting)) showMoreSongs();
+}, { rootMargin: '0px 0px 1200px 0px' });
+
+function showMoreSongs() {
+  const next = matched.slice(shownCount, shownCount + PAGE_SIZE);
+  if (next.length === 0) return;
+  $('#songsList').append(...next.map(song => (song.element ??= createSongCard(song))));
+  shownCount += next.length;
+  // 足した後も末尾が見えたままだと通知が来ないので、監視し直して判定させる
+  const sentinel = $('#listEnd');
+  moreObserver.unobserve(sentinel);
+  if (shownCount < matched.length) moreObserver.observe(sentinel);
+}
+
 function renderSongs() {
-  const fragment = document.createDocumentFragment();
-  for (const song of songs) {
-    song.element = createSongCard(song);
-    fragment.append(song.element);
-  }
-  $('#songsList').replaceChildren(fragment);
+  $('#songsList').replaceChildren();
+  shownCount = 0;
+  showMoreSongs();
 }
 
 // 適用中の条件をチップで常に見せる。各チップは押すとその条件だけを外す
@@ -212,12 +229,9 @@ function syncExpandToggles() {
 }
 
 function render() {
-  let visible = 0;
-  for (const song of songs) {
-    const show = matches(song);
-    song.element.hidden = !show;
-    if (show) visible++;
-  }
+  matched = songs.filter(song => matches(song));
+  const visible = matched.length;
+  renderSongs();
 
   $('#resultCount').textContent = hasActiveFilter()
     ? `${songs.length}曲中 ${visible}曲`
@@ -340,7 +354,7 @@ function createFacet(root) {
       const hits = items.filter(item => item.needle.includes(query));
       let shown = 0;
       for (const item of items) {
-        const show = hits.includes(item) && (item.reachable > 0 || selected.has(item.value));
+        const show = item.needle.includes(query) && (item.reachable > 0 || selected.has(item.value));
         item.node.hidden = !show;
         if (show) shown++;
       }
@@ -352,8 +366,8 @@ function createFacet(root) {
           ? `「${hits[0].value}」は今の絞り込みでは0曲です`
           : `一致する${hits.length}件は、今の絞り込みではどれも0曲です`;
     },
-    sync(visible) {
-      // 他の条件と組み合わせた件数。このリスト自身の選択は無視するので、チェックしても他の項目は消えない
+    // 他の条件と組み合わせた件数。このリスト自身の選択は無視するので、チェックしても他の項目は消えない
+    syncItems() {
       const reachable = countBy(songs.filter(song => matches(song, key)).flatMap(song => song[key]));
       for (const item of items) {
         item.reachable = reachable.get(item.value) ?? 0;
@@ -362,6 +376,10 @@ function createFacet(root) {
         item.node.classList.toggle('is-empty', item.reachable === 0);
       }
       facet.filterItems();
+    },
+    sync(visible) {
+      // 数百項目の書き換えは重いので、閉じている間はしない。開くときにまとめて合わせる
+      if (!panel.hidden) facet.syncItems();
       count.hidden = selected.size === 0;
       count.textContent = selected.size;
       if (selected.size) button.setAttribute('aria-label', `${label}（${selected.size}件選択中）`);
@@ -372,6 +390,7 @@ function createFacet(root) {
     open() {
       if (openFacet && openFacet !== facet) openFacet.close({ restoreFocus: false });
       openFacet = facet;
+      facet.syncItems();
       panel.hidden = false;
       button.ariaExpanded = 'true';
       // 全画面シートは端末の「戻る」で閉じられるよう履歴を一段積む（Android の標準動作）
@@ -491,7 +510,6 @@ async function start() {
     showLoadError();
     return;
   }
-  renderSongs();
   renderGenreTags();
   for (const facet of facets) facet.populate();
   render();
