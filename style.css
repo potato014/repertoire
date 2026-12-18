@@ -642,7 +642,7 @@ svg {
   list-style: none;
 }
 
-/* カードは操作できない情報なので、ボタンと見間違える装飾（影・ピル形）を付けない */
+/* カード自体は押せないので、ボタンと見間違えるピル形にはしない。押せるのは右の♡だけ */
 .song-card,
 .song-skeleton {
   background: var(--surface);
@@ -653,9 +653,10 @@ svg {
 
 .song-card {
   display: grid;
-  gap: var(--space-1);
-  padding: var(--space-4) var(--space-5);
-  /* 1500 件の大半は画面外。描画を後回しにして初期表示と絞り込みを軽くする */
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-2) var(--space-4) var(--space-5);
+  /* 画面外のカードは描画を後回しにして、スクロールを軽くする */
   content-visibility: auto;
   contain-intrinsic-size: auto 100px;
 }
@@ -673,15 +674,21 @@ svg {
   overflow: hidden;
 }
 
-.song-card {
-  position: relative;
+.song-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
 }
 
-/* カードの右上に置く。曲名が重ならないよう、NEW のカードだけ右に余白を取る */
+/* 右の列。上に NEW、その下に♡ */
+.song-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+}
+
 .new-badge {
-  position: absolute;
-  top: var(--space-3);
-  right: var(--space-3);
   padding: 0 7px;
   border-radius: var(--radius-pill);
   background: var(--pink-600);
@@ -692,8 +699,44 @@ svg {
   letter-spacing: 0.04em;
 }
 
-.song-card.is-new .song-title {
-  padding-inline-end: 3.5rem;
+.fav-button {
+  display: grid;
+  place-items: center;
+  width: var(--tap);
+  height: var(--tap);
+  margin-block: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--pink-500); /* 白地で 3:1 以上。押せる部品だと分かる濃さ */
+  cursor: pointer;
+  transition: color 150ms, background-color 150ms, transform 200ms var(--ease-out);
+}
+
+.fav-button svg {
+  width: 24px;
+  height: 24px;
+  stroke-width: 1.8;
+}
+
+@media (hover: hover) {
+  .fav-button:hover {
+    background: var(--pink-50);
+    color: var(--pink-600);
+  }
+}
+
+.fav-button:active {
+  transform: scale(0.85);
+}
+
+.fav-button[aria-pressed="true"] {
+  color: var(--pink-600);
+}
+
+.fav-button[aria-pressed="true"] svg {
+  fill: currentColor;
 }
 
 .song-artist,
@@ -811,9 +854,12 @@ svg {
     white-space: nowrap;
   }
 
-  .song-card,
   .song-skeleton {
     padding-inline: var(--space-4);
+  }
+
+  .song-card {
+    padding-inline: var(--space-4) var(--space-1);
   }
 
   .dropdown-button {
