@@ -3,6 +3,7 @@
 const SONGS_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRAJDrPTQPutsgc-knfu0R7GhvQfJ09RcDu3qMxVRROQaZeJriynul5peNfpRtS5KLvX87DzsW1Uzzm/pub?output=csv';
 const LIST_SEPARATOR = '、';
 const NEW_PERIOD_MONTHS = 1; // 更新日がこの月数以内なら NEW
+const FAVORITES_KEY = 'repertoire.favorites';
 
 // ジャンルボタンは 1 グループを 1 段にして並べる。count は段の中を曲数順、fixed は書いた順。
 // どのグループにもないジャンルは、もう 1 段足して曲数順に並べる。
@@ -17,7 +18,7 @@ const GENRE_GROUPS = [
 const state = {
   query: '',
   genres: new Set(),
-  newOnly: false, // NEW だけに絞る。ジャンルの選択とは AND でかかる
+  specials: new Set(), // SPECIAL_FILTERS のキー。ジャンルの選択とも互いにも AND でかかる
   artists: new Set(),
   works: new Set(),
 };
@@ -84,6 +85,40 @@ const newSince = new Date();
 newSince.setHours(0, 0, 0, 0);
 newSince.setMonth(newSince.getMonth() - NEW_PERIOD_MONTHS);
 
+// お気に入りはこの端末のブラウザにだけ保存する。曲 ID がないので「タイトル + アーティスト」を目印にする
+function readFavorites() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FAVORITES_KEY) ?? '[]');
+    return Array.isArray(saved) ? saved : [];
+  } catch {
+    return [];
+  }
+}
+
+const favorites = new Set(readFavorites());
+
+function toggleFavorite(song) {
+  if (favorites.has(song.key)) favorites.delete(song.key);
+  else favorites.add(song.key);
+  try {
+    localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
+  } catch {
+    // 保存できない環境（容量切れなど）でも、開いている間は♡が効く
+  }
+}
+
+// ジャンルの行の先頭に並ぶ、ジャンル以外の絞り込み。並び順もこの順（お気に入り → NEW）
+const SPECIAL_FILTERS = {
+  fav: { label: 'お気に入り', test: song => favorites.has(song.key) },
+  new: { label: 'NEW', test: song => song.isNew },
+};
+
+function compareSongs(a, b) {
+  return (favorites.has(b.key) - favorites.has(a.key))
+    || (b.isNew - a.isNew)
+    || (a.isNew && b.isNew ? b.updated - a.updated : 0);
+}
+
 function toSong(row) {
   const title = row['タイトル'] ?? '';
   const artist = row['アーティスト'] ?? '';
@@ -98,6 +133,7 @@ function toSong(row) {
     artists: splitList(artist),
     works: splitList(work),
     genres: splitList(genre),
+    key: `${title}\t${artist}`,
     updated,
     isNew: updated !== null && updated >= newSince,
     // 「ボカロ」のようにジャンル名で探す人もいるので、ジャンルも検索対象に入れる
@@ -127,20 +163,20 @@ function groupGenres(counts) {
 // ignore に渡した条件だけを外して判定する。ドロップダウンの件数を「他の条件と組み合わせた結果」で出すのに使う
 function matches(song, ...ignore) {
   return (!state.query || song.haystack.includes(state.query))
-    && (ignore.includes('new') || !state.newOnly || song.isNew)
+    && [...state.specials].every(key => ignore.includes(key) || SPECIAL_FILTERS[key].test(song))
     && (ignore.includes('genres') || state.genres.size === 0 || song.genres.some(g => state.genres.has(g)))
     && (ignore.includes('artists') || state.artists.size === 0 || song.artists.some(a => state.artists.has(a)))
     && (ignore.includes('works') || state.works.size === 0 || song.works.some(w => state.works.has(w)));
 }
 
 function hasActiveFilter() {
-  return Boolean(state.query || state.newOnly || state.genres.size || state.artists.size || state.works.size);
+  return Boolean(state.query || state.specials.size || state.genres.size || state.artists.size || state.works.size);
 }
 
 function clearAll() {
   state.query = '';
   state.genres.clear();
-  state.newOnly = false;
+  state.specials.clear();
   state.artists.clear();
   state.works.clear();
   $('#searchBox').value = '';
@@ -154,11 +190,25 @@ function clearAll() {
 function createSongCard(song) {
   const meta = [song.work, song.genre].filter(Boolean)
     .map(text => el('span', { textContent: text }));
-  return el('li', { className: song.isNew ? 'song-card is-new' : 'song-card' }, [
-    el('p', { className: 'song-title', textContent: song.title }),
-    ...(song.isNew ? [el('span', { className: 'new-badge', textContent: 'NEW' })] : []),
-    ...(song.artist ? [el('p', { className: 'song-artist', textContent: song.artist })] : []),
-    ...(meta.length ? [el('p', { className: 'song-meta' }, meta)] : []),
+  const fav = el('button', { type: 'button', className: 'fav-button', ariaLabel: `「${song.title}」をお気に入りにする` });
+  fav.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-9.2-9.4C1.6 7.6 3.9 4.5 7.2 4.5c2 0 3.6 1.1 4.8 2.8 1.2-1.7 2.8-2.8 4.8-2.8 3.3 0 5.6 3.1 4.4 6.6-1.7 4.8-9.2 9.4-9.2 9.4z"/></svg>';
+  fav.ariaPressed = String(favorites.has(song.key));
+  fav.addEventListener('click', () => {
+    toggleFavorite(song);
+    fav.ariaPressed = String(favorites.has(song.key));
+    // 押した曲がその場で先頭へ飛ぶと見失うので、並べ替えは次に絞り込みを変えたときに回す
+    renderTagButtons();
+  });
+  return el('li', { className: 'song-card' }, [
+    el('div', { className: 'song-body' }, [
+      el('p', { className: 'song-title', textContent: song.title }),
+      ...(song.artist ? [el('p', { className: 'song-artist', textContent: song.artist })] : []),
+      ...(meta.length ? [el('p', { className: 'song-meta' }, meta)] : []),
+    ]),
+    el('div', { className: 'song-side' }, [
+      ...(song.isNew ? [el('span', { className: 'new-badge', textContent: 'NEW' })] : []),
+      fav,
+    ]),
   ]);
 }
 
@@ -192,7 +242,7 @@ function renderSongs() {
 // 適用中の条件をチップで常に見せる。各チップは押すとその条件だけを外す
 function renderChips() {
   const chips = [
-    ...(state.newOnly ? [{ label: 'NEW', kind: '', remove: () => { state.newOnly = false; } }] : []),
+    ...[...state.specials].map(key => ({ label: SPECIAL_FILTERS[key].label, kind: '', remove: () => state.specials.delete(key) })),
     ...[...state.genres].map(v => ({ label: v, kind: 'ジャンル', remove: () => state.genres.delete(v) })),
     ...[...state.artists].map(v => ({ label: v, kind: 'アーティスト', remove: () => state.artists.delete(v) })),
     ...[...state.works].map(v => ({ label: v, kind: '作品名', remove: () => state.works.delete(v) })),
@@ -229,7 +279,7 @@ function syncExpandToggles() {
 }
 
 function render() {
-  matched = songs.filter(song => matches(song));
+  matched = songs.filter(song => matches(song)).sort(compareSongs);
   const visible = matched.length;
   renderSongs();
 
@@ -247,26 +297,7 @@ function render() {
     empty.replaceChildren(el('p', { textContent: '該当する曲がありません。' }), reset);
   }
 
-  // ドロップダウンと同じ規則: 件数は他の条件と組み合わせた数。0 曲になるジャンルは隠し、「すべて」と選択中のものは残す
-  const genrePool = songs.filter(song => matches(song, 'genres'));
-  const genreCounts = countBy(genrePool.flatMap(song => song.genres));
-  const newCount = songs.filter(song => song.isNew && matches(song, 'new')).length;
-  // 「すべて」はジャンルと NEW の両方を外すので、両方を無視した件数を出す
-  const allCount = songs.filter(song => matches(song, 'genres', 'new')).length;
-  for (const button of $('#filterTags').querySelectorAll('.tag-button')) {
-    const genre = button.dataset.genre;
-    const isNewButton = button.dataset.filter === 'new';
-    const count = isNewButton ? newCount : genre ? genreCounts.get(genre) ?? 0 : allCount;
-    const selected = isNewButton ? state.newOnly
-      : genre ? state.genres.has(genre)
-      : state.genres.size === 0 && !state.newOnly;
-    button.ariaPressed = String(selected);
-    button.hidden = !selected && count === 0;
-    $('.tag-count', button).textContent = count;
-  }
-  for (const row of $('#filterTags').children) {
-    row.hidden = !row.querySelector('.tag-button:not([hidden])');
-  }
+  renderTagButtons();
   for (const facet of facets) facet.sync(visible);
   renderChips();
   syncExpandToggles();
@@ -291,12 +322,44 @@ function createGenreButton(genre) {
   return button;
 }
 
+// ドロップダウンと同じ規則: 件数は他の条件と組み合わせた数。0 曲になるボタンは隠し、「すべて」と選択中のものは残す
+function renderTagButtons() {
+  const specialKeys = Object.keys(SPECIAL_FILTERS);
+  const genrePool = songs.filter(song => matches(song, 'genres'));
+  const genreCounts = countBy(genrePool.flatMap(song => song.genres));
+  // 「すべて」はジャンルとお気に入り・NEW を全部外すので、それらを無視した件数を出す
+  const allCount = songs.filter(song => matches(song, 'genres', ...specialKeys)).length;
+  for (const button of $('#filterTags').querySelectorAll('.tag-button')) {
+    const { genre, filter } = button.dataset;
+    let count, selected;
+    if (filter) {
+      count = songs.filter(song => SPECIAL_FILTERS[filter].test(song) && matches(song, filter)).length;
+      selected = state.specials.has(filter);
+    } else if (genre) {
+      count = genreCounts.get(genre) ?? 0;
+      selected = state.genres.has(genre);
+    } else {
+      count = allCount;
+      selected = state.genres.size === 0 && state.specials.size === 0;
+    }
+    button.ariaPressed = String(selected);
+    button.hidden = !selected && count === 0;
+    $('.tag-count', button).textContent = count;
+  }
+  for (const row of $('#filterTags').children) {
+    row.hidden = !row.querySelector('.tag-button:not([hidden])');
+  }
+}
+
 function renderGenreTags() {
-  const newButton = createTagButton('NEW');
-  newButton.dataset.filter = 'new';
-  // 1 段目の先頭に「すべて」と NEW を置く
+  const specialButtons = Object.entries(SPECIAL_FILTERS).map(([key, { label }]) => {
+    const button = createTagButton(label);
+    button.dataset.filter = key;
+    return button;
+  });
+  // 1 段目の先頭に「すべて」とお気に入り・NEW を置く
   const rows = groupGenres(countBy(songs.flatMap(s => s.genres))).map(names => names.map(createGenreButton));
-  const lead = [createGenreButton(''), newButton];
+  const lead = [createGenreButton(''), ...specialButtons];
   if (rows.length) rows[0].unshift(...lead);
   else rows.push(lead);
   $('#filterTags').replaceChildren(...rows.map(buttons =>
@@ -447,12 +510,15 @@ function bindEvents() {
   $('#filterTags').addEventListener('click', event => {
     const button = event.target.closest('.tag-button');
     if (!button) return;
-    const genre = button.dataset.genre;
-    // 複数選べる。選択中をもう一度押すと外し、「すべて」はジャンルと NEW を全部外す
-    if (button.dataset.filter === 'new') state.newOnly = !state.newOnly;
-    else if (!genre) { state.genres.clear(); state.newOnly = false; }
-    else if (state.genres.has(genre)) state.genres.delete(genre);
-    else state.genres.add(genre);
+    const { genre, filter } = button.dataset;
+    const toggle = (set, value) => (set.has(value) ? set.delete(value) : set.add(value));
+    // 複数選べる。選択中をもう一度押すと外し、「すべて」はジャンルとお気に入り・NEW を全部外す
+    if (filter) toggle(state.specials, filter);
+    else if (genre) toggle(state.genres, genre);
+    else {
+      state.genres.clear();
+      state.specials.clear();
+    }
     render();
   });
 
@@ -485,9 +551,8 @@ async function loadSongs() {
   // ブラウザや Google 側に残った古い CSV を使わないよう、毎回違う URL で取りに行く
   const response = await fetch(`${SONGS_CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  // NEW を先頭に新しい順で並べ、それ以外はスプレッドシートの順のまま（sort は安定）
-  return parseCSV(await response.text()).map(toSong).filter(song => song.title)
-    .sort((a, b) => (b.isNew - a.isNew) || (a.isNew && b.isNew ? b.updated - a.updated : 0));
+  // 並び順は render() が compareSongs で決める。ここではスプレッドシートの順のまま持つ
+  return parseCSV(await response.text()).map(toSong).filter(song => song.title);
 }
 
 function showLoadError() {
