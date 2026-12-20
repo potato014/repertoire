@@ -28,6 +28,9 @@
   --radius-lg: 22px;
   --radius-pill: 999px;
 
+  --container-pad: clamp(var(--space-4), 4vw, var(--space-6));
+  --container-radius: clamp(20px, 4vw, 32px);
+
   --shadow-sm: 0 1px 2px rgb(127 47 82 / 0.06), 0 2px 8px rgb(127 47 82 / 0.06);
   --shadow-md: 0 2px 4px rgb(127 47 82 / 0.05), 0 10px 28px rgb(127 47 82 / 0.1);
   --shadow-lg: 0 4px 8px rgb(127 47 82 / 0.06), 0 20px 48px rgb(127 47 82 / 0.18);
@@ -35,6 +38,7 @@
   --tap: 44px;
   --chip-h: var(--tap);
   --sticky-search: 72px; /* 固定検索バーの高さ。フォーカスが隠れないよう scroll-padding に使う */
+  --request-clear: 84px; /* 下に固定するリクエストバーの高さ（余裕込み）。フォーカスとトーストの逃げに使う */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --bg-tile: url('img/nekocup.png');
 }
@@ -58,6 +62,7 @@
 html {
   /* WCAG 2.4.11: Tab で移動した先が固定検索バーの下に隠れないようにする */
   scroll-padding-top: var(--sticky-search);
+  scroll-padding-bottom: calc(var(--request-clear) + env(safe-area-inset-bottom));
   color-scheme: light;
   accent-color: var(--pink-600);
   caret-color: var(--pink-600);
@@ -127,10 +132,10 @@ svg {
 .container {
   width: min(860px, 100% - 2 * var(--space-4));
   margin: clamp(var(--space-3), 4vw, var(--space-6)) auto;
-  padding: clamp(var(--space-4), 4vw, var(--space-6));
+  padding: var(--container-pad);
   background: var(--panel); /* 柄の上でも文字が読めるよう無地の面に載せる */
   border: 1px solid rgb(255 197 221 / 0.7);
-  border-radius: clamp(20px, 4vw, 32px);
+  border-radius: var(--container-radius);
   box-shadow: var(--shadow-lg);
 }
 
@@ -258,6 +263,9 @@ svg {
 /* ---------- 共通ボタン ---------- */
 
 .pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: var(--tap);
   padding: var(--space-2) var(--space-5);
   background: var(--pink-600);
@@ -265,6 +273,8 @@ svg {
   border: 0;
   border-radius: var(--radius-pill);
   font-weight: 700;
+  text-align: center;
+  text-decoration: none;
   cursor: pointer;
   transition: background-color 150ms, transform 150ms var(--ease-out);
 }
@@ -277,6 +287,29 @@ svg {
 
 .pill:active {
   transform: scale(0.97);
+}
+
+/* 白地に輪郭だけの副ボタン */
+.pill-secondary {
+  background: var(--surface);
+  color: var(--ink-title);
+  border: 1.5px solid var(--line-strong);
+}
+
+@media (hover: hover) {
+  .pill-secondary:hover:not(:disabled) {
+    background: var(--pink-50);
+    border-color: var(--pink-600);
+  }
+}
+
+.pill:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.pill:disabled:active {
+  transform: none;
 }
 
 .text-button {
@@ -547,6 +580,7 @@ svg {
 }
 
 .tag-count {
+  flex-shrink: 0;
   min-width: 1.5em;
   padding: 0 6px;
   border-radius: var(--radius-pill);
@@ -558,7 +592,8 @@ svg {
   text-align: center;
 }
 
-.tag-button[aria-pressed="true"] .tag-count {
+.tag-button[aria-pressed="true"] .tag-count,
+.request-copy .tag-count {
   background: rgb(255 255 255 / 0.22);
   color: #fff;
 }
@@ -580,8 +615,28 @@ svg {
 .result-count {
   margin: 0;
   color: var(--ink-title);
+  font-size: 1rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
+}
+
+.result-note {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+/* ふたつの副ボタンは 320px 幅でも横に並べる。入りきらない文字は折り返す */
+.action-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.action-row .pill {
+  padding-inline: var(--space-2);
+  font-size: 0.9rem;
+  line-height: 1.3;
 }
 
 .chips {
@@ -802,6 +857,148 @@ svg {
 
 .empty-state p {
   margin: 0;
+}
+
+/* ---------- リクエストバーとトースト ---------- */
+
+/* 上の検索欄と対になる、下端の帯。カードが周りから透けないよう、コンテナの幅と下端いっぱいに敷く。
+   fixed ではなく sticky にして、一覧の末尾を隠さない */
+.request-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: var(--space-3) calc(-1 * var(--container-pad)) calc(-1 * var(--container-pad));
+  padding: var(--space-2) var(--container-pad) calc(var(--space-2) + env(safe-area-inset-bottom));
+  background: var(--panel);
+  border-top: 1px solid var(--pink-300);
+  border-radius: 0 0 var(--container-radius) var(--container-radius);
+}
+
+.request-move {
+  flex-shrink: 0;
+}
+
+.request-copy {
+  flex: 1;
+  gap: 6px;
+  max-width: 360px;
+  padding-inline: var(--space-2);
+  font-size: 0.9rem;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.toast {
+  position: fixed;
+  inset-inline: var(--space-4);
+  bottom: calc(var(--request-clear) + env(safe-area-inset-bottom));
+  z-index: 50;
+  width: fit-content;
+  max-width: calc(100% - 2 * var(--space-4));
+  margin-inline: auto;
+  padding: var(--space-2) var(--space-4);
+  background: var(--ink);
+  color: #fff;
+  border-radius: var(--radius-pill);
+  box-shadow: var(--shadow-md);
+  font-size: 0.9rem;
+  font-weight: 700;
+  pointer-events: none;
+  transition: opacity 200ms;
+}
+
+.toast:empty {
+  opacity: 0;
+}
+
+/* ---------- ダイアログ ---------- */
+
+.dialog {
+  width: min(420px, 100% - 2 * var(--space-4));
+  max-height: calc(100dvh - 2 * var(--space-4));
+  padding: var(--space-5);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--pink-200);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog::backdrop {
+  background: rgb(75 47 58 / 0.55);
+}
+
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+
+.dialog-title {
+  margin: 0 0 var(--space-3);
+  color: var(--ink-title);
+  font-size: 1.125rem;
+}
+
+.dialog-text {
+  margin: 0 0 var(--space-2);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.dialog-sub {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.dialog .songs-list {
+  margin-block-end: var(--space-4);
+}
+
+.dialog-actions {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-4);
+}
+
+.dialog-actions .text-button {
+  justify-self: center;
+}
+
+.manual-copy {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-start: var(--space-3);
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.manual-copy textarea,
+.copy-buffer {
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  font: inherit;
+  font-size: 1rem; /* 16px 未満だと iOS がフォーカス時にズームする */
+  color: var(--ink);
+  background: var(--surface);
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  resize: none;
+}
+
+/* コピー用に一瞬だけ置く欄。見えない位置に置く */
+.copy-buffer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
 }
 
 /* ---------- 狭い画面 ---------- */

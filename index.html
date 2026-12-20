@@ -5,6 +5,21 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#fff2f8">
   <title>しゅしゅの歌える楽曲リスト</title>
+  <meta name="description" content="曲名・アーティスト・作品名・ジャンルで探せるよ！歌唱実習リクエストの参考にしてね♪">
+  <link rel="canonical" href="https://potato014.github.io/repertoire/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ja_JP">
+  <meta property="og:url" content="https://potato014.github.io/repertoire/">
+  <meta property="og:title" content="しゅしゅの歌える楽曲リスト">
+  <meta property="og:description" content="曲名・アーティスト・作品名・ジャンルで探せるよ！歌唱実習リクエストの参考にしてね♪">
+  <meta property="og:image" content="https://potato014.github.io/repertoire/img/ogp.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="しゅしゅの歌える楽曲リスト">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="img/icon-180.png" sizes="180x180" type="image/png">
+  <link rel="icon" href="img/icon.svg" sizes="any" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="img/icon-180.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700&family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
@@ -69,12 +84,20 @@
       <ul class="chips" id="filterChips" aria-label="適用中の絞り込み" hidden></ul>
 
       <div class="result-bar" id="resultBar">
-        <p class="result-count" id="resultCount" role="status">読み込み中…</p>
+        <div class="result-text">
+          <div role="status"><h2 class="result-count" id="resultCount">読み込み中…</h2></div>
+          <p class="result-note" id="resultNote" hidden></p>
+        </div>
         <button type="button" id="clearFiltersBtn" class="text-button" hidden>絞り込みクリア</button>
+      </div>
+
+      <div class="action-row">
+        <button type="button" id="randomBtn" class="pill pill-secondary" disabled>ランダムで1曲</button>
+        <button type="button" id="shareBtn" class="pill pill-secondary" disabled>このリストを共有</button>
       </div>
     </div>
 
-    <ul id="songsList" class="songs-list" aria-label="曲一覧">
+    <ul id="songsList" class="songs-list" aria-label="曲一覧" aria-busy="true">
       <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
       <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
       <li class="song-skeleton" aria-hidden="true"><span></span><span></span><span></span></li>
@@ -84,6 +107,73 @@
     </ul>
     <div id="listEnd" aria-hidden="true"></div>
     <div id="emptyState" class="empty-state" hidden></div>
+
+    <div class="request-bar" id="requestBar" hidden>
+      <button type="button" id="moveBtn" class="text-button request-move" aria-label="お気に入りを別のブラウザへ引き継ぐ">引き継ぐ</button>
+      <button type="button" id="requestCopy" class="pill request-copy">曲名をコピー<span class="tag-count" id="requestCount"></span></button>
+    </div>
   </main>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <dialog class="dialog" id="randomDialog" aria-labelledby="randomTitle">
+    <h2 class="dialog-title" id="randomTitle">ランダムで1曲</h2>
+    <div aria-live="polite" aria-atomic="true">
+      <ul class="songs-list" id="randomCard"></ul>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="randomAgain" class="pill" autofocus>もう1曲えらぶ</button>
+      <button type="button" class="text-button dialog-close">閉じる</button>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="shareDialog" aria-labelledby="shareTitle">
+    <h2 class="dialog-title" id="shareTitle">このリストを共有</h2>
+    <p class="dialog-text" id="shareSummary"></p>
+    <p class="dialog-text dialog-sub" id="shareFavNote" hidden>お気に入りの絞り込みはリンクに含まれません。</p>
+    <label class="manual-copy" hidden>
+      <span>自動でコピーできませんでした。下のリンクを選んでコピーしてください。</span>
+      <textarea readonly rows="4"></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" id="shareCopy" class="pill">リンクをコピー</button>
+      <a id="sharePost" class="pill pill-secondary" target="_blank" rel="noopener noreferrer">Xに投稿</a>
+      <button type="button" class="text-button dialog-close">閉じる</button>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="moveDialog" aria-labelledby="moveTitle">
+    <h2 class="dialog-title" id="moveTitle">お気に入りを別のブラウザへ引き継ぐ</h2>
+    <p class="dialog-text dialog-sub">お気に入りはこのブラウザだけに保存されています。リンクをコピーして、SafariやChromeなど移したい先のブラウザで開くと追加できます。</p>
+    <label class="manual-copy" hidden>
+      <span>自動でコピーできませんでした。下のリンクを選んでコピーしてください。</span>
+      <textarea readonly rows="4"></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" id="moveCopy" class="pill">引き継ぎリンクをコピー</button>
+      <button type="button" class="text-button dialog-close">閉じる</button>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="importDialog" aria-labelledby="importTitle">
+    <h2 class="dialog-title" id="importTitle">お気に入りの引き継ぎ</h2>
+    <p class="dialog-text" id="importSummary"></p>
+    <p class="dialog-text dialog-sub">このブラウザにあるお気に入りは消えません。</p>
+    <div class="dialog-actions">
+      <button type="button" id="importAdd" class="pill">お気に入りに追加</button>
+      <button type="button" class="text-button dialog-close">追加しない</button>
+    </div>
+  </dialog>
+
+  <dialog class="dialog" id="manualDialog" aria-labelledby="manualTitle">
+    <h2 class="dialog-title" id="manualTitle">お気に入りの曲名</h2>
+    <label class="manual-copy" hidden>
+      <span>自動でコピーできませんでした。下の文字を選んでコピーしてください。</span>
+      <textarea readonly rows="6"></textarea>
+    </label>
+    <div class="dialog-actions">
+      <button type="button" class="text-button dialog-close">閉じる</button>
+    </div>
+  </dialog>
 </body>
 </html>

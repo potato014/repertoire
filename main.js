@@ -1,9 +1,12 @@
 'use strict';
 
 const SONGS_CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vRAJDrPTQPutsgc-knfu0R7GhvQfJ09RcDu3qMxVRROQaZeJriynul5peNfpRtS5KLvX87DzsW1Uzzm/pub?output=csv';
+const BACKUP_CSV_URL = 'songs.csv'; // スプレッドシートも前回のリストも使えないときだけ読む予備
 const LIST_SEPARATOR = '、';
 const NEW_PERIOD_MONTHS = 1; // 更新日がこの月数以内なら NEW
 const FAVORITES_KEY = 'repertoire.favorites';
+const CSV_CACHE_KEY = 'repertoire.csv';
+const URL_PARAMS = ['q', 's', 'genre', 'artist', 'work', 'new']; // アドレスに書く自分のパラメータ。これ以外（utm_source など）には触らない
 
 // ジャンルボタンは 1 グループを 1 段にして並べる。count は段の中を曲数順、fixed は書いた順。
 // どのグループにもないジャンルは、もう 1 段足して曲数順に並べる。
@@ -13,6 +16,15 @@ const GENRE_GROUPS = [
   // アイマス系は曲数に関係なく隣り合わせにする
   { order: 'fixed', names: ['アイマス', 'デレマス', '学マス', 'ラブライブ！', 'ナナシス', 'ハロプロ', 'ウマ娘', 'プリキュア', 'ディズニー', 'サンリオ', 'ジブリ'] },
 ];
+
+// アドレスに書くときのジャンル名。日本語のままだと %E3%83… という長い文字列になる。
+// 配ったリンクが読めなくなるので、一度決めた綴りは変えないこと。ここにないジャンルは toParam() が符号にする
+const GENRE_SLUGS = {
+  'アニソン': 'anison', 'J-POP': 'j-pop', '邦ロック': 'rock', 'アイドル': 'idol', '声優': 'seiyu', 'K-POP': 'k-pop',
+  'ボカロ': 'vocaloid', 'ドラマ': 'drama', '昭和': 'showa', '洋楽': 'yogaku', 'VTuber・Vsinger': 'vtuber', '演歌': 'enka', 'ゲーム': 'game',
+  'アイマス': 'imas', 'デレマス': 'deremas', '学マス': 'gakumas', 'ラブライブ！': 'lovelive', 'ナナシス': 'nanasis', 'ハロプロ': 'helloproject',
+  'ウマ娘': 'umamusume', 'プリキュア': 'precure', 'ディズニー': 'disney', 'サンリオ': 'sanrio', 'ジブリ': 'ghibli',
+};
 
 // 画面の状態はここだけに持つ。DOM は render() がこれを写すだけ。
 const state = {
@@ -24,6 +36,9 @@ const state = {
 };
 
 let songs = [];
+let csvText = null; // 今表示している曲リストの CSV 原文。取り直した結果と比べるのに使う
+let lastUpdated = null;
+let staleNotice = false; // スプレッドシートから取れず、前回のリストか予備の CSV を見せている
 
 const $ = (selector, root = document) => root.querySelector(selector);
 
@@ -100,6 +115,10 @@ const favorites = new Set(readFavorites());
 function toggleFavorite(song) {
   if (favorites.has(song.key)) favorites.delete(song.key);
   else favorites.add(song.key);
+  saveFavorites();
+}
+
+function saveFavorites() {
   try {
     localStorage.setItem(FAVORITES_KEY, JSON.stringify([...favorites]));
   } catch {
@@ -184,6 +203,95 @@ function clearAll() {
   render();
 }
 
+// ---------- アドレスと状態 ----------
+
+// 文字列を 7 文字の符号（FNV-1a 32bit の 36 進）にする。
+// 配ったリンクが読めなくなるので、計算方法は変えないこと
+function shortCode(text) {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) hash = Math.imul(hash ^ byte, 0x01000193);
+  return (hash >>> 0).toString(36).padStart(7, '0');
+}
+
+const PLAIN_TEXT = /^[\w .-]+$/; // アドレスにそのまま書いても % の付く文字にならないもの
+
+// 条件の名前をアドレスに書く形にする。英数字だけの名前はそのまま読めるので符号にしない
+function toParam(name) {
+  return GENRE_SLUGS[name] ?? (PLAIN_TEXT.test(name) ? name : shortCode(name));
+}
+
+// 検索語は一覧から引けないので、元に戻せる形（UTF-16 の base64url）にする。UTF-8 より日本語が短くなる
+function encodeQuery(text) {
+  let bytes = '';
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    bytes += String.fromCharCode(unit >> 8, unit & 0xff);
+  }
+  return btoa(bytes).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+}
+
+function decodeQuery(code) {
+  let bytes;
+  try {
+    bytes = atob(code.replaceAll('-', '+').replaceAll('_', '/'));
+  } catch {
+    return ''; // 途中で切れたリンクなど
+  }
+  let text = '';
+  for (let i = 0; i + 1 < bytes.length; i += 2) {
+    text += String.fromCharCode(bytes.charCodeAt(i) << 8 | bytes.charCodeAt(i + 1));
+  }
+  return text;
+}
+
+// 検索語・ジャンル・アーティスト・作品名・NEW をアドレスにする。お気に入りは端末ごとなので入れない。
+// base のうち自分のパラメータだけを消して付け直すので、base に付いていた他のパラメータやハッシュは残る
+function buildUrl(base, rawQuery) {
+  const url = new URL(base);
+  for (const name of URL_PARAMS) url.searchParams.delete(name);
+  const q = rawQuery.trim();
+  if (PLAIN_TEXT.test(q)) url.searchParams.set('q', q);
+  else if (q) url.searchParams.set('s', encodeQuery(q));
+  for (const [name, key] of LIST_PARAMS) {
+    for (const value of state[key]) url.searchParams.append(name, toParam(value));
+  }
+  if (state.specials.has('new')) url.searchParams.set('new', '1');
+  return url.href;
+}
+
+const LIST_PARAMS = [['genre', 'genres'], ['artist', 'artists'], ['work', 'works']]; // [パラメータ名, state と曲のキー]
+let unresolvedParams = []; // まだどの名前か分からない [state のキー, アドレスの値]
+
+function readUrlState() {
+  const params = new URLSearchParams(location.search);
+  const q = (params.get('q') ?? decodeQuery(params.get('s') ?? '')).trim();
+  $('#searchBox').value = q;
+  state.query = normalize(q);
+  if (params.get('new') === '1') state.specials.add('new');
+  unresolvedParams = LIST_PARAMS.flatMap(([name, key]) => params.getAll(name).map(value => [key, value]));
+}
+
+// 符号から名前を引くには曲リストが要るので、読み込むたびに残りを試す。名前がそのまま書かれたリンクと、
+// GENRE_SLUGS に綴りを足す前に配った符号のリンクも受け付ける
+function resolveUrlParams() {
+  unresolvedParams = unresolvedParams.filter(([key, value]) => {
+    const name = songs.flatMap(song => song[key]).find(name => [name, toParam(name), shortCode(name)].includes(value));
+    if (name) state[key].add(name);
+    return !name;
+  });
+}
+
+let urlSyncTimer;
+
+// Safari は 30 秒に 100 回を超えて replaceState を呼ぶと例外を投げる。打鍵のたびには書かず、手が止まってから 1 回だけ書く
+function scheduleUrlSync() {
+  clearTimeout(urlSyncTimer);
+  urlSyncTimer = setTimeout(() => {
+    const url = buildUrl(location.href, $('#searchBox').value);
+    if (url !== location.href) history.replaceState(history.state, '', url);
+  }, 300);
+}
+
 // ---------- 描画 ----------
 
 function createSongCard(song) {
@@ -194,9 +302,14 @@ function createSongCard(song) {
   fav.ariaPressed = String(favorites.has(song.key));
   fav.addEventListener('click', () => {
     toggleFavorite(song);
-    fav.ariaPressed = String(favorites.has(song.key));
+    const pressed = String(favorites.has(song.key));
+    fav.ariaPressed = pressed;
+    // ランダムのダイアログのカードは一覧のカードとは別物なので、一覧側の♡も合わせる
+    const listFav = song.element && $('.fav-button', song.element);
+    if (listFav) listFav.ariaPressed = pressed;
     // 押した曲がその場で先頭へ飛ぶと見失うので、並べ替えは次に絞り込みを変えたときに回す
     renderTagButtons();
+    renderRequestBar();
   });
   return el('li', { className: 'song-card' }, [
     el('div', { className: 'song-body' }, [
@@ -221,8 +334,8 @@ const moreObserver = new IntersectionObserver(entries => {
   if (entries.some(entry => entry.isIntersecting)) showMoreSongs();
 }, { rootMargin: '0px 0px 1200px 0px' });
 
-function showMoreSongs() {
-  const next = matched.slice(shownCount, shownCount + PAGE_SIZE);
+function showMoreSongs(count = PAGE_SIZE) {
+  const next = matched.slice(shownCount, shownCount + count);
   if (next.length === 0) return;
   $('#songsList').append(...next.map(song => (song.element ??= createSongCard(song))));
   shownCount += next.length;
@@ -232,10 +345,10 @@ function showMoreSongs() {
   if (shownCount < matched.length) moreObserver.observe(sentinel);
 }
 
-function renderSongs() {
+function renderSongs(minShown = 0) {
   $('#songsList').replaceChildren();
   shownCount = 0;
-  showMoreSongs();
+  showMoreSongs(Math.max(PAGE_SIZE, minShown));
 }
 
 // 適用中の条件をチップで常に見せる。各チップは押すとその条件だけを外す
@@ -268,6 +381,19 @@ function renderChips() {
   $('#clearFiltersBtn').hidden = !hasActiveFilter();
 }
 
+function formatDate(date) {
+  const pad = n => String(n).padStart(2, '0');
+  return `${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}`;
+}
+
+function renderNote() {
+  const note = $('#resultNote');
+  note.textContent = staleNotice
+    ? '最新のリストを取得できないため、保存済みのリストを表示しています'
+    : lastUpdated ? `最終更新 ${formatDate(lastUpdated)}` : '';
+  note.hidden = !note.textContent;
+}
+
 // 横スクロールの行がはみ出しているときだけ「全部見る」を出す。広げた後は「閉じる」のために残す
 function syncExpandToggles() {
   for (const box of document.querySelectorAll('.collapsible')) {
@@ -278,15 +404,20 @@ function syncExpandToggles() {
   }
 }
 
-function render() {
+// keepShown: 曲リストを取り直して差し替えるとき、読む位置が先頭に戻らないよう今出している枚数を保つ
+function render({ keepShown = false } = {}) {
   matched = songs.filter(song => matches(song)).sort(compareSongs);
   const visible = matched.length;
-  renderSongs();
+  renderSongs(keepShown ? shownCount : 0);
 
   $('#resultCount').textContent = hasActiveFilter()
     ? `${songs.length}曲中 ${visible}曲`
     : `全${songs.length}曲`;
   $('#searchClear').hidden = !$('#searchBox').value;
+  $('#randomBtn').disabled = visible === 0;
+  renderNote();
+  renderRequestBar();
+  scheduleUrlSync();
 
   $('#songsList').hidden = visible === 0;
   const empty = $('#emptyState');
@@ -534,7 +665,11 @@ function bindEvents() {
 
   $('#clearFiltersBtn').addEventListener('click', clearAll);
 
-  window.addEventListener('popstate', () => openFacet?.hide({ restoreFocus: true }));
+  window.addEventListener('popstate', () => {
+    openFacet?.hide({ restoreFocus: true });
+    // 全画面シートの履歴を戻ると、アドレスは積む前の項目のものに戻っている
+    scheduleUrlSync();
+  });
 
   document.addEventListener('pointerdown', event => {
     if (openFacet && !openFacet.root.contains(event.target)) openFacet.close({ restoreFocus: false });
@@ -545,19 +680,251 @@ function bindEvents() {
   });
 }
 
+// ---------- 共有・ランダム・リクエスト ----------
+
+const shareDialog = $('#shareDialog');
+const randomDialog = $('#randomDialog');
+const manualDialog = $('#manualDialog');
+const moveDialog = $('#moveDialog');
+const importDialog = $('#importDialog');
+let shareLink = '';
+let lastRandom = null;
+let importSongs = [];
+let toastTimer;
+
+function showToast(message) {
+  const toast = $('#toast');
+  toast.textContent = message;
+  clearTimeout(toastTimer);
+  // 空に戻して、同じ文言をもう一度出したときも読み上げられるようにする
+  toastTimer = setTimeout(() => { toast.textContent = ''; }, 3000);
+}
+
+// アプリ内ブラウザは Clipboard API を断ることがあるので、textarea + execCommand に落とす。
+// モーダルが開いていると外側は操作できないので、textarea はそのダイアログの中に置く
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // 下の方法を試す
+  }
+  const previous = document.activeElement;
+  const area = el('textarea', { className: 'copy-buffer', value: text, readOnly: true });
+  ($('dialog[open]') ?? document.body).append(area);
+  area.select();
+  area.setSelectionRange(0, text.length); // iOS は select() だけでは選ばれない
+  let copied = false;
+  try {
+    copied = document.execCommand('copy');
+  } catch {
+    // copied は false のまま
+  }
+  area.remove();
+  previous?.focus({ preventScroll: true });
+  return copied;
+}
+
+// コピーできなければ、手でコピーできるよう dialog の中に文字を出す（トーストはモーダルの裏に隠れる）
+async function copyOrReveal(text, dialog, doneMessage) {
+  if (await copyText(text)) {
+    dialog.close();
+    showToast(doneMessage);
+    return;
+  }
+  const box = $('.manual-copy', dialog);
+  const area = $('textarea', box);
+  area.value = text;
+  box.hidden = false;
+  if (!dialog.open) dialog.showModal();
+  area.focus();
+  area.select();
+}
+
+// 並びは♡を押した順。シートの重複行は同じ key なので 1 曲にまとまる。シートから消えた曲は数えない
+function favoriteSongs() {
+  const byKey = new Map(songs.map(song => [song.key, song]));
+  return [...favorites].map(key => byKey.get(key)).filter(Boolean);
+}
+
+function renderRequestBar() {
+  const count = favorites.size ? favoriteSongs().length : 0;
+  $('#requestBar').hidden = count === 0;
+  $('#requestCount').textContent = `${count}曲`;
+}
+
+function describeSharedList() {
+  const labels = [
+    $('#searchBox').value.trim(),
+    ...state.genres,
+    ...state.artists,
+    ...state.works,
+    ...(state.specials.has('new') ? ['NEW'] : []),
+  ].filter(Boolean).map(text => `「${text}」`);
+  // お気に入りはリンクに入らないので、受け取る人に見える曲数は fav を無視して数える
+  const count = songs.filter(song => matches(song, 'fav')).length;
+  return labels.length ? `${labels.join('')}の${count}曲` : `全${songs.length}曲`;
+}
+
+function openShare() {
+  const base = new URL(location.href);
+  base.search = '';
+  base.hash = '';
+  shareLink = buildUrl(base.href, $('#searchBox').value);
+  const post = new URL('https://x.com/intent/post');
+  // url で渡すと文のすぐ後ろに続いてしまうので、本文に入れてリンクだけの行にする
+  const summary = describeSharedList();
+  post.searchParams.set('text', `しゅしゅの歌える楽曲リスト\n${summary}\n${shareLink}`);
+  $('#shareSummary').textContent = summary;
+  $('#shareFavNote').hidden = !state.specials.has('fav');
+  $('.manual-copy', shareDialog).hidden = true;
+  $('#sharePost').href = post.href;
+  shareDialog.showModal();
+}
+
+// お気に入りの引き継ぎ。曲名のままだとリンクが長すぎるので、1 曲を shortCode の 7 文字にする
+function buildMoveLink() {
+  const url = new URL(location.href);
+  url.search = '';
+  url.hash = `fav=${favoriteSongs().map(song => shortCode(song.key)).join('')}`;
+  return url.href;
+}
+
+// 引き継ぎリンクで開かれていたら、足してよいか確かめる。他人が配ったリンクで勝手に♡が増えないようにする
+function offerImport() {
+  const match = location.hash.match(/^#fav=([0-9a-z]+)$/);
+  if (!match) return;
+  // 再読み込みのたびに聞かないよう、一度聞いたらアドレスから消す
+  history.replaceState(history.state, '', location.pathname + location.search);
+  const codes = match[1].match(/.{7}/g) ?? [];
+  const byCode = new Map(songs.map(song => [shortCode(song.key), song]));
+  const found = codes.map(code => byCode.get(code)).filter(Boolean);
+  importSongs = found.filter(song => !favorites.has(song.key));
+  if (importSongs.length === 0) {
+    showToast(found.length ? 'すべてお気に入りに入っています' : '引き継げる曲がありませんでした');
+    return;
+  }
+  const missing = codes.length - found.length;
+  $('#importSummary').textContent = `${importSongs.length}曲をこのブラウザのお気に入りに追加しますか？`
+    + (missing ? `（${missing}曲は今のリストにありません）` : '');
+  if (!importDialog.open) importDialog.showModal();
+}
+
+function addImported() {
+  for (const song of importSongs) favorites.add(song.key);
+  saveFavorites();
+  for (const song of songs) {
+    if (song.element) $('.fav-button', song.element).ariaPressed = String(favorites.has(song.key));
+  }
+  importDialog.close();
+  render();
+  showToast(`${importSongs.length}曲をお気に入りに追加しました`);
+}
+
+function pickRandom() {
+  const pool = matched.length > 1 ? matched.filter(song => song !== lastRandom) : matched;
+  lastRandom = pool[Math.floor(Math.random() * pool.length)];
+  $('#randomCard').replaceChildren(createSongCard(lastRandom));
+}
+
+function bindActions() {
+  $('#randomBtn').addEventListener('click', () => {
+    lastRandom = null;
+    pickRandom();
+    randomDialog.showModal();
+  });
+  $('#randomAgain').addEventListener('click', pickRandom);
+  $('#shareBtn').addEventListener('click', openShare);
+  $('#shareCopy').addEventListener('click', () => copyOrReveal(shareLink, shareDialog, 'リンクをコピーしました'));
+  $('#requestCopy').addEventListener('click', () => {
+    const lines = favoriteSongs().map(song => `・${song.title}${song.artist ? ` / ${song.artist}` : ''}`);
+    copyOrReveal(lines.join('\n'), manualDialog, `${lines.length}曲をコピーしました`);
+  });
+  $('#moveBtn').addEventListener('click', () => {
+    $('.manual-copy', moveDialog).hidden = true;
+    moveDialog.showModal();
+  });
+  $('#moveCopy').addEventListener('click', () => copyOrReveal(buildMoveLink(), moveDialog, '引き継ぎリンクをコピーしました'));
+  $('#importAdd').addEventListener('click', addImported);
+  // すでに開いているページに引き継ぎリンクを貼ると、再読み込みされずハッシュだけが変わる
+  window.addEventListener('hashchange', () => { if (songs.length) offerImport(); });
+  for (const button of document.querySelectorAll('.dialog-close')) {
+    button.addEventListener('click', () => button.closest('dialog').close());
+  }
+}
+
 // ---------- 起動 ----------
 
-async function loadSongs() {
-  // ブラウザや Google 側に残った古い CSV を使わないよう、毎回違う URL で取りに行く
-  const response = await fetch(`${SONGS_CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
+function readCache() {
+  try {
+    return localStorage.getItem(CSV_CACHE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(text) {
+  try {
+    localStorage.setItem(CSV_CACHE_KEY, text);
+  } catch {
+    // 保存できなくても、開いている間は読み込んだリストを使える
+  }
+}
+
+async function fetchCsv(url, options) {
+  const response = await fetch(url, options);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  // 並び順は render() が compareSongs で決める。ここではスプレッドシートの順のまま持つ
-  return parseCSV(await response.text()).map(toSong).filter(song => song.title);
+  return response.text();
+}
+
+// 予備は古いことがあるので、前回のリストとしては保存しない
+async function applyBackup() {
+  try {
+    return applyCsv(await fetchCsv(BACKUP_CSV_URL));
+  } catch (error) {
+    console.error(error);
+    return false;
+  }
+}
+
+// 並び順は render() が compareSongs で決める。ここではスプレッドシートの順のまま持つ。
+// 1 曲も読めない CSV（エラーページなど）は採用せず false を返す
+function applyCsv(text) {
+  const next = parseCSV(text).map(toSong).filter(song => song.title);
+  if (next.length === 0) return false;
+  // 差し替えで中身が変わっていない曲はカードを使い回す。作り直すと高さの見積もりが狂い、スクロール位置がずれる
+  const previous = new Map(songs.map(song => [song.key, song]));
+  for (const song of next) {
+    const before = previous.get(song.key);
+    previous.delete(song.key); // 同じ曲の重複行が 1 枚のカードを取り合わないように
+    if (before?.element && before.work === song.work && before.genre === song.genre && before.isNew === song.isNew) {
+      song.element = before.element;
+    }
+  }
+  songs = next;
+  resolveUrlParams();
+  csvText = text;
+  lastUpdated = songs.reduce((max, song) => (song.updated && (!max || song.updated > max) ? song.updated : max), null);
+  randomDialog.close(); // 開いたままだと差し替え前の曲を持っている
+  renderGenreTags();
+  for (const facet of facets) facet.populate();
+  $('#shareBtn').disabled = false;
+  // 読んでいる途中で差し替わっても、位置を先頭へ戻さない。画面の一番上にあったカードを同じ高さへ戻す
+  const scrollY = window.scrollY;
+  const anchor = matched.slice(0, shownCount).find(song => song.element.getBoundingClientRect().bottom > 0);
+  const anchorTop = anchor?.element.getBoundingClientRect().top;
+  render({ keepShown: true });
+  window.scrollTo(0, scrollY);
+  const kept = anchor && songs.find(song => song.key === anchor.key)?.element;
+  if (kept?.isConnected) window.scrollBy(0, kept.getBoundingClientRect().top - anchorTop);
+  $('#songsList').ariaBusy = 'false';
+  return true;
 }
 
 function showLoadError() {
   $('#resultCount').textContent = '曲リストを読み込めませんでした';
   $('#songsList').hidden = true;
+  $('#songsList').ariaBusy = 'false';
   const retry = el('button', { type: 'button', className: 'pill', textContent: 'もう一度読み込む' });
   retry.addEventListener('click', start, { once: true });
   const empty = $('#emptyState');
@@ -567,17 +934,32 @@ function showLoadError() {
 
 async function start() {
   $('#emptyState').hidden = true;
-  $('#resultCount').textContent = '読み込み中…';
+  const cached = readCache();
+  // 前回の CSV が残っていれば先に見せ、通信は裏で行う
+  const showingCache = cached !== null && applyCsv(cached);
+  if (!showingCache) {
+    $('#resultCount').textContent = '読み込み中…';
+    $('#songsList').ariaBusy = 'true';
+  }
   try {
-    songs = await loadSongs();
+    // ブラウザや Google 側に残った古い CSV を使わないよう、毎回違う URL で取りに行く
+    const text = await fetchCsv(`${SONGS_CSV_URL}&t=${Date.now()}`, { cache: 'no-store' });
+    if (text !== csvText) {
+      if (!applyCsv(text)) throw new Error('曲が1曲もありません');
+      writeCache(text);
+    }
+    staleNotice = false;
   } catch (error) {
     console.error(error);
-    showLoadError();
-    return;
+    if (!showingCache && !(await applyBackup())) {
+      showLoadError();
+      return;
+    }
+    staleNotice = true;
   }
-  renderGenreTags();
-  for (const facet of facets) facet.populate();
-  render();
+  renderNote();
+  if (unresolvedParams.length) showToast('リンクの条件の一部は、今のリストにありません');
+  offerImport(); // 保存してあった古いリストでは新しい曲を見つけられないので、取り直した後に行う
 }
 
 // 背景タイル: 1 段おきに上下反転させて継ぎ目を隠す。合成は一度だけ行い、以降は CSS の repeat に任せる
@@ -599,5 +981,7 @@ function composeBackground() {
 
 facets.push(...Array.from(document.querySelectorAll('.filter-dropdown'), createFacet));
 bindEvents();
+bindActions();
+readUrlState();
 composeBackground();
 start();
